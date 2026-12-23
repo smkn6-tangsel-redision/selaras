@@ -1,0 +1,517 @@
+// =============================================================================
+// Selaras — Prisma Schema (Prisma 7 + PostgreSQL / Neon)
+// Owner: Orang 4 (Lead Backend)
+//
+// Catatan:
+// - URL koneksi diatur di prisma.config.ts (DATABASE_URL_UNPOOLED untuk CLI).
+// - Semua tanggal harian menggunakan String format "YYYY-MM-DD" agar aman dari
+//   pergeseran timezone saat hitung streak & GitHub Contribution Heatmap.
+// - Semua tabel data jurnal terhubung ke User.id (onDelete: Cascade).
+// =============================================================================
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// -----------------------------------------------------------------------------
+// Enums
+// -----------------------------------------------------------------------------
+
+enum ThemePreference {
+  light
+  dark
+  system
+}
+
+enum MoodLevel {
+  GREAT
+  GOOD
+  OKAY
+  LOW
+  DRAINED
+}
+
+enum ProjectStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum ReflectionPeriodType {
+  WEEKLY
+  MONTHLY
+}
+
+enum CharacterTrait {
+  DISCIPLINE
+  EMPATHY
+  PATIENCE
+  HONESTY
+  FOCUS
+  GRATITUDE
+  RESILIENCE
+  HUMILITY
+  RESPONSIBILITY
+}
+
+// -----------------------------------------------------------------------------
+// Auth (kompatibel Auth.js / NextAuth) & Pengaturan User
+// -----------------------------------------------------------------------------
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  passwordHash  String?
+  image         String?
+  emailVerified DateTime?
+  isGuest       Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Auth.js relations
+  accounts Account[]
+  sessions Session[]
+
+  // Settings
+  settings UserSettings?
+
+  // Modul 2: Professional
+  professionalCompasses ProfessionalCompass[]
+  professionalDailyLogs ProfessionalDailyLog[]
+  portfolioAchievements PortfolioAchievement[]
+
+  // Modul 3: SelfGrowth
+  selfGrowthDailyLogs SelfGrowthDailyLog[]
+  periodicReflections PeriodicReflection[]
+
+  // Modul 4: Coding
+  codingProjects CodingProject[]
+  codingNotes    CodingProjectNote[]
+  tags           Tag[]
+  bugLogs        BugLog[]
+
+  // Modul 5: Habits & Battery
+  socialButterflyChallenges SocialButterflyChallenge[]
+  atomicHabits              AtomicHabit[]
+  atomicHabitLogs           AtomicHabitLog[]
+  socialBatteryLogs         SocialBatteryLog[]
+
+  // Modul 6: Character
+  characterSnapshots CharacterSnapshot[]
+
+  // Modul 7: Mindfulness
+  morningIntentions  MorningIntention[]
+  characterHabitLogs CharacterHabitLog[]
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model UserSettings {
+  id                  String          @id @default(cuid())
+  userId              String          @unique
+  theme               ThemePreference @default(system)
+  modProfessional     Boolean         @default(true)
+  modSelfGrowth       Boolean         @default(true)
+  modCoding           Boolean         @default(true)
+  modHabits           Boolean         @default(true)
+  modCharacter        Boolean         @default(true)
+  modMindfulness      Boolean         @default(true)
+  updatedAt           DateTime        @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// -----------------------------------------------------------------------------
+// Modul 2 — Jurnal Profesional & Portofolio
+// -----------------------------------------------------------------------------
+
+model ProfessionalCompass {
+  id              String   @id @default(cuid())
+  userId          String
+  title           String   @default("Kompas 30 Hari")
+  startDate       String   // YYYY-MM-DD
+  endDate         String   // YYYY-MM-DD
+  isActive        Boolean  @default(true)
+  technicalSkills String[] // 3 target skill teknis
+  workAttitudes   String[] // 3 target sikap kerja
+  initialFears    String   @default("") @db.Text
+  closingLetter   String?  @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+}
+
+model ProfessionalDailyLog {
+  id                  String    @id @default(cuid())
+  userId              String
+  date                String    // YYYY-MM-DD
+  energyLevel         Int       // 1–5
+  mood                MoodLevel
+  learnedToday        String    @default("") @db.Text
+  smallWin            String    @default("") @db.Text
+  hardMoment          String    @default("") @db.Text
+  improvementTomorrow String    @default("") @db.Text
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+  @@index([userId, date])
+}
+
+model PortfolioAchievement {
+  id               String   @id @default(cuid())
+  userId           String
+  title            String
+  roleOrContext    String?
+  date             String   // YYYY-MM-DD
+  skillsUsed       String[]
+  measurableResult String   @db.Text
+  link             String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, date])
+}
+
+// -----------------------------------------------------------------------------
+// Modul 3 — Jurnal Pengembangan Diri (5-in-1) & Refleksi Berkala
+// -----------------------------------------------------------------------------
+
+model SelfGrowthDailyLog {
+  id                      String   @id @default(cuid())
+  userId                  String
+  date                    String   // YYYY-MM-DD
+  morningPages            String   @default("") @db.Text
+  futureSelfVisualization String   @default("") @db.Text
+  emotionReflection       String   @default("") @db.Text
+  gratitudeClosing        String   @default("") @db.Text
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  user       User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  focusItems SelfGrowthFocusItem[]
+
+  @@unique([userId, date])
+  @@index([userId, date])
+}
+
+model SelfGrowthFocusItem {
+  id         String  @id @default(cuid())
+  dailyLogId String
+  order      Int     // 1, 2, atau 3
+  text       String  @default("")
+  isDone     Boolean @default(false)
+
+  dailyLog SelfGrowthDailyLog @relation(fields: [dailyLogId], references: [id], onDelete: Cascade)
+
+  @@unique([dailyLogId, order])
+  @@index([dailyLogId])
+}
+
+model PeriodicReflection {
+  id               String               @id @default(cuid())
+  userId           String
+  periodType       ReflectionPeriodType
+  periodKey        String               // "YYYY-Www" atau "YYYY-MM"
+  growthSummary    String               @default("") @db.Text
+  emotionalLessons String               @default("") @db.Text
+  skillProgress    String               @default("") @db.Text
+  nextPeriodTarget String               @default("") @db.Text
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, periodType, periodKey])
+  @@index([userId, periodType, periodKey])
+}
+
+// -----------------------------------------------------------------------------
+// Modul 4 — Jurnal Koding
+// -----------------------------------------------------------------------------
+
+model CodingProject {
+  id          String        @id @default(cuid())
+  userId      String
+  title       String
+  description String?       @db.Text
+  techStack   String[]
+  status      ProjectStatus @default(NOT_STARTED)
+  progress    Int           @default(0) // 0–100
+  repoUrl     String?
+  demoUrl     String?
+  targetDate  String?       // YYYY-MM-DD
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  user    User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  notes   CodingProjectNote[]
+  bugLogs BugLog[]
+
+  @@index([userId, status])
+}
+
+model CodingProjectNote {
+  id        String   @id @default(cuid())
+  userId    String
+  projectId String
+  date      String   // YYYY-MM-DD
+  content   String   @db.Text
+  createdAt DateTime @default(now())
+
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project CodingProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([userId, date])
+  @@index([projectId, date])
+}
+
+model Tag {
+  id     String  @id @default(cuid())
+  userId String
+  name   String
+  color  String?
+
+  user    User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bugLogs BugLogTag[]
+
+  @@unique([userId, name])
+  @@index([userId])
+}
+
+model BugLog {
+  id           String   @id @default(cuid())
+  userId       String
+  projectId    String?
+  date         String   // YYYY-MM-DD
+  title        String
+  errorMessage String   @db.Text
+  rootCause    String   @default("") @db.Text
+  solution     String   @default("") @db.Text
+  codeSnippet  String?  @db.Text
+  codeLanguage String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project CodingProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  tags    BugLogTag[]
+
+  @@index([userId, date])
+  @@index([projectId])
+}
+
+model BugLogTag {
+  bugLogId String
+  tagId    String
+
+  bugLog BugLog @relation(fields: [bugLogId], references: [id], onDelete: Cascade)
+  tag    Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([bugLogId, tagId])
+  @@index([tagId])
+}
+
+// -----------------------------------------------------------------------------
+// Modul 5 — Habit & Battery Tracker
+// -----------------------------------------------------------------------------
+
+model SocialButterflyChallenge {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String   @default("Social Butterfly 30 Hari")
+  startDate String   // YYYY-MM-DD
+  endDate   String   // YYYY-MM-DD
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  logs SocialButterflyLog[]
+
+  @@index([userId, isActive])
+}
+
+model SocialButterflyLog {
+  id              String  @id @default(cuid())
+  challengeId     String
+  date            String  // YYYY-MM-DD
+  greetFirst      Boolean @default(false)
+  askOpenQuestion Boolean @default(false)
+  activeListening Boolean @default(false)
+  stayCalmEnergy  Boolean @default(false)
+  note            String? @db.Text
+
+  challenge SocialButterflyChallenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+
+  @@unique([challengeId, date])
+  @@index([challengeId, date])
+}
+
+model AtomicHabit {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  description String?
+  category    String?
+  color       String?
+  sortOrder   Int      @default(0)
+  isArchived  Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  logs AtomicHabitLog[]
+
+  @@index([userId, isArchived, sortOrder])
+}
+
+model AtomicHabitLog {
+  id        String  @id @default(cuid())
+  userId    String
+  habitId   String
+  date      String  // YYYY-MM-DD
+  completed Boolean @default(false)
+  note      String?
+
+  user  User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  habit AtomicHabit @relation(fields: [habitId], references: [id], onDelete: Cascade)
+
+  @@unique([habitId, date])
+  @@index([userId, date])
+}
+
+model SocialBatteryLog {
+  id             String    @id @default(cuid())
+  userId         String
+  date           String    // YYYY-MM-DD
+  batteryLevel   Int       // 0–100
+  mood           MoodLevel
+  energyDrainers String    @default("") @db.Text
+  energyGainers  String    @default("") @db.Text
+  boundaryKept   String    @default("") @db.Text
+  note           String?   @db.Text
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+  @@index([userId, date])
+}
+
+// -----------------------------------------------------------------------------
+// Modul 6 — Evaluasi & Radar Karakter
+// -----------------------------------------------------------------------------
+
+model CharacterSnapshot {
+  id        String   @id @default(cuid())
+  userId    String
+  label     String
+  date      String   // YYYY-MM-DD
+  note      String?  @db.Text
+  createdAt DateTime @default(now())
+
+  user   User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scores CharacterSnapshotScore[]
+
+  @@index([userId, date])
+}
+
+model CharacterSnapshotScore {
+  id         String         @id @default(cuid())
+  snapshotId String
+  trait      CharacterTrait
+  score      Int            // 1–10
+
+  snapshot CharacterSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+
+  @@unique([snapshotId, trait])
+  @@index([snapshotId])
+}
+
+// -----------------------------------------------------------------------------
+// Modul 7 — Jurnal Karakter & Mindfulness
+// -----------------------------------------------------------------------------
+
+model MorningIntention {
+  id                  String   @id @default(cuid())
+  userId              String
+  date                String   // YYYY-MM-DD
+  quoteOrPrinciple    String   @default("") @db.Text
+  morningNote         String   @default("") @db.Text
+  concreteApplication String   @default("") @db.Text
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+  @@index([userId, date])
+}
+
+model CharacterHabitLog {
+  id         String         @id @default(cuid())
+  userId     String
+  date       String         // YYYY-MM-DD
+  trait      CharacterTrait
+  completed  Boolean        @default(false)
+  actionNote String         @default("") @db.Text
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date, trait])
+  @@index([userId, date])
+}
