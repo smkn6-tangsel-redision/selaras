@@ -1,14 +1,16 @@
 'use client'
 
 import { useId, useState, type ReactNode } from 'react'
+import Link from 'next/link'
 import type { DateString, SelfGrowthDailyLog } from '@/types'
 import { addDays } from '@/lib/dates'
 import {
   countFilledDailySections,
   countWords,
-  createEmptyDailyDraft,
+  dailyLogToDraft,
   formatDateLong,
   formatDateShort,
+  hasDailyContent,
   type DailyDraftInput,
 } from '../_lib/self-growth-storage'
 
@@ -22,8 +24,9 @@ type AccordionSectionKey =
 interface DailyFiveInOneSectionProps {
   today: DateString
   selectedDate: DateString
-  savedLog: SelfGrowthDailyLog | null
+  draft: DailyDraftInput
   allDailyLogs: SelfGrowthDailyLog[]
+  isSaving: boolean
   onChangeDate: (date: DateString) => void
   onUpdateDraft: (
     date: DateString,
@@ -31,9 +34,7 @@ interface DailyFiveInOneSectionProps {
     immediate: boolean
   ) => void
   onExplicitSave: (date: DateString, nextInput: DailyDraftInput) => void
-  onBlurFlush: () => void
-  onDeleteDate: (date: DateString) => void
-  onLoadSampleData: () => void
+  onBlurFlush: (date: DateString) => void
 }
 
 interface AccordionItemProps {
@@ -141,14 +142,13 @@ function AccordionItem({
 export function DailyFiveInOneSection({
   today,
   selectedDate,
-  savedLog,
+  draft,
   allDailyLogs,
+  isSaving,
   onChangeDate,
   onUpdateDraft,
   onExplicitSave,
   onBlurFlush,
-  onDeleteDate,
-  onLoadSampleData,
 }: DailyFiveInOneSectionProps) {
   const dateInputId = useId()
   const morningId = useId()
@@ -166,19 +166,10 @@ export function DailyFiveInOneSection({
     emotionReflection: false,
     gratitudeClosing: false,
   })
-  const [confirmDeleteDate, setConfirmDeleteDate] = useState<DateString | null>(
-    null
-  )
 
-  const draft: DailyDraftInput = savedLog
-    ? {
-        morningPages: savedLog.morningPages,
-        futureSelfVisualization: savedLog.futureSelfVisualization,
-        focusItems: savedLog.focusItems,
-        emotionReflection: savedLog.emotionReflection,
-        gratitudeClosing: savedLog.gratitudeClosing,
-      }
-    : createEmptyDailyDraft(selectedDate)
+  const visibleArchiveLogs = allDailyLogs.filter((log) =>
+    hasDailyContent(dailyLogToDraft(log))
+  )
 
   const filledSections = countFilledDailySections(draft)
   const focusNamedItems = draft.focusItems.filter(
@@ -390,9 +381,10 @@ export function DailyFiveInOneSection({
           <textarea
             id={morningId}
             rows={4}
+            maxLength={10000}
             value={draft.morningPages}
             onChange={(e) => updateField('morningPages', e.target.value)}
-            onBlur={onBlurFlush}
+            onBlur={() => onBlurFlush(selectedDate)}
             placeholder="Mis. Bangun dengan pikiran lebih jernih. Hari ini ingin menyelesaikan satu prioritas dulu sebelum membuka pesan masuk..."
             className="mt-2 w-full resize-y rounded-xl border border-stone-200 bg-stone-50/50 px-3.5 py-2.5 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-500 dark:focus:bg-zinc-900"
           />
@@ -439,11 +431,12 @@ export function DailyFiveInOneSection({
           <textarea
             id={futureId}
             rows={3}
+            maxLength={5000}
             value={draft.futureSelfVisualization}
             onChange={(e) =>
               updateField('futureSelfVisualization', e.target.value)
             }
-            onBlur={onBlurFlush}
+            onBlur={() => onBlurFlush(selectedDate)}
             placeholder="Mis. Diriku 6 bulan lagi lebih tenang, konsisten mencatat progres, dan berani menjaga batasan energi..."
             className="mt-2 w-full resize-y rounded-xl border border-stone-200 bg-stone-50/50 px-3.5 py-2.5 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-500 dark:focus:bg-zinc-900"
           />
@@ -515,6 +508,7 @@ export function DailyFiveInOneSection({
                   <input
                     id={inputId}
                     type="text"
+                    maxLength={500}
                     value={item.text}
                     onChange={(e) =>
                       handleFocusItemChange(
@@ -523,7 +517,7 @@ export function DailyFiveInOneSection({
                         false
                       )
                     }
-                    onBlur={onBlurFlush}
+                    onBlur={() => onBlurFlush(selectedDate)}
                     placeholder={`Fokus utama #${item.order} hari ini...`}
                     className={`w-full bg-transparent text-sm placeholder:text-zinc-400 focus:outline-none dark:placeholder:text-zinc-500 ${
                       item.isDone
@@ -536,7 +530,7 @@ export function DailyFiveInOneSection({
             })}
           </div>
           <p className="mt-2.5 text-xs text-zinc-500 dark:text-zinc-400">
-            Centang setiap fokus saat tuntas — progres otomatis tersinkron ke ringkasan harian.
+            Centang setiap fokus saat tuntas — progres otomatis tersinkron ke server.
           </p>
         </AccordionItem>
 
@@ -577,11 +571,12 @@ export function DailyFiveInOneSection({
           <textarea
             id={emotionId}
             rows={3}
+            maxLength={5000}
             value={draft.emotionReflection}
             onChange={(e) =>
               updateField('emotionReflection', e.target.value)
             }
-            onBlur={onBlurFlush}
+            onBlur={() => onBlurFlush(selectedDate)}
             placeholder="Mis. Sempat cemas soal tenggat waktu karena takut mengecewakan tim, tapi mereda setelah tugas dipecah jadi langkah kecil..."
             className="mt-2 w-full resize-y rounded-xl border border-stone-200 bg-stone-50/50 px-3.5 py-2.5 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-500 dark:focus:bg-zinc-900"
           />
@@ -624,11 +619,12 @@ export function DailyFiveInOneSection({
           <textarea
             id={gratitudeId}
             rows={3}
+            maxLength={5000}
             value={draft.gratitudeClosing}
             onChange={(e) =>
               updateField('gratitudeClosing', e.target.value)
             }
-            onBlur={onBlurFlush}
+            onBlur={() => onBlurFlush(selectedDate)}
             placeholder="Mis. Bersyukur atas rekan yang kooperatif, waktu istirahat yang cukup, dan progres kecil yang tetap jalan..."
             className="mt-2 w-full resize-y rounded-xl border border-stone-200 bg-stone-50/50 px-3.5 py-2.5 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-500 dark:focus:bg-zinc-900"
           />
@@ -637,13 +633,14 @@ export function DailyFiveInOneSection({
         {/* Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200/90 bg-white px-5 py-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Perubahan tersimpan otomatis di perangkat, atau klik simpan untuk konfirmasi.
+            Perubahan tersimpan otomatis ke server, atau klik simpan untuk memastikan tersimpan segera.
           </p>
           <button
             type="submit"
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 dark:focus:ring-offset-zinc-900"
+            disabled={isSaving}
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:focus:ring-offset-zinc-900"
           >
-            Simpan Jurnal 5-in-1
+            {isSaving ? 'Menyimpan...' : 'Simpan Jurnal 5-in-1'}
           </button>
         </div>
       </form>
@@ -660,29 +657,29 @@ export function DailyFiveInOneSection({
             </p>
           </div>
           <span className="rounded-full bg-stone-100 px-2.5 py-1 text-xs font-medium tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-            {allDailyLogs.length} hari tercatat
+            {visibleArchiveLogs.length} hari tercatat
           </span>
         </div>
 
         <div className="mt-4 space-y-2.5">
-          {allDailyLogs.length === 0 ? (
+          {visibleArchiveLogs.length === 0 ? (
             <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50/70 p-6 text-center dark:border-zinc-700 dark:bg-zinc-950/50">
               <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                Belum ada catatan harian 5-in-1 tersimpan.
+                Belum ada catatan harian 5-in-1 tersimpan di server.
               </p>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                Mulai isi salah satu bagian accordion di atas, atau muat contoh data demo untuk melihat struktur refleksi lengkap.
+                Mulai isi salah satu bagian accordion di atas, atau coba akun contoh melalui{' '}
+                <Link
+                  href="/login"
+                  className="font-medium text-emerald-700 underline hover:text-emerald-800 dark:text-emerald-400"
+                >
+                  Mode Demo di halaman Login
+                </Link>
+                .
               </p>
-              <button
-                type="button"
-                onClick={onLoadSampleData}
-                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-              >
-                Muat Contoh Data Demo
-              </button>
             </div>
           ) : (
-            allDailyLogs.map((log) => {
+            visibleArchiveLogs.map((log) => {
               const sectionsCount = countFilledDailySections(log)
               const namedFocus = log.focusItems.filter(
                 (f) => f.text.trim().length > 0
@@ -690,7 +687,6 @@ export function DailyFiveInOneSection({
               const doneFocus = namedFocus.filter((f) => f.isDone).length
               const totalFocus = namedFocus.length
               const isSelected = log.date === selectedDate
-              const isConfirming = confirmDeleteDate === log.date
               const previewText =
                 log.morningPages.trim() ||
                 log.gratitudeClosing.trim() ||
@@ -738,36 +734,6 @@ export function DailyFiveInOneSection({
                           className="rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200 transition hover:bg-emerald-50 dark:bg-zinc-900 dark:text-emerald-400 dark:ring-emerald-800/70 dark:hover:bg-emerald-950/50"
                         >
                           Buka {formatDateShort(log.date)}
-                        </button>
-                      )}
-
-                      {isConfirming ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDeleteDate(log.date)
-                              setConfirmDeleteDate(null)
-                            }}
-                            className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700"
-                          >
-                            Yakin hapus?
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteDate(null)}
-                            className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                          >
-                            Batal
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteDate(log.date)}
-                          className="rounded-lg px-2 py-1 text-xs text-zinc-500 transition hover:bg-rose-50 hover:text-rose-700 dark:text-zinc-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
-                        >
-                          Hapus
                         </button>
                       )}
                     </div>

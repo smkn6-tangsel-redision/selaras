@@ -8,6 +8,7 @@ interface MorningIntentionCardProps {
   selectedDate: DateString
   isToday: boolean
   savedIntention: MorningIntention | null
+  isSaving: boolean
   onSave: (input: {
     quoteOrPrinciple: string
     morningNote: string
@@ -19,6 +20,7 @@ export function MorningIntentionCard({
   selectedDate,
   isToday,
   savedIntention,
+  isSaving,
   onSave,
 }: MorningIntentionCardProps) {
   const quoteId = useId()
@@ -118,7 +120,11 @@ export function MorningIntentionCard({
         </div>
 
         <div className="flex items-center gap-2">
-          {isDirty ? (
+          {isSaving ? (
+            <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/60">
+              Menyimpan...
+            </span>
+          ) : isDirty ? (
             <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/60">
               Belum disimpan
             </span>
@@ -174,6 +180,7 @@ export function MorningIntentionCard({
           <input
             id={quoteId}
             type="text"
+            maxLength={1000}
             value={quoteOrPrinciple}
             onChange={(e) => {
               setQuoteOrPrinciple(e.target.value)
@@ -194,6 +201,7 @@ export function MorningIntentionCard({
           <textarea
             id={noteId}
             rows={3}
+            maxLength={5000}
             value={morningNote}
             onChange={(e) => {
               setMorningNote(e.target.value)
@@ -214,6 +222,7 @@ export function MorningIntentionCard({
           <textarea
             id={appId}
             rows={2}
+            maxLength={5000}
             value={concreteApplication}
             onChange={(e) => {
               setConcreteApplication(e.target.value)
@@ -235,10 +244,10 @@ export function MorningIntentionCard({
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Data tersimpan per tanggal ({selectedDate}).
+            Data tersimpan ke server per tanggal ({selectedDate}).
           </p>
           <div className="flex items-center gap-2">
-            {isDirty && (
+            {isDirty && !isSaving && (
               <button
                 type="button"
                 onClick={handleResetChanges}
@@ -249,7 +258,8 @@ export function MorningIntentionCard({
             )}
             <button
               type="submit"
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 dark:bg-emerald-600 dark:hover:bg-emerald-500 dark:focus:ring-offset-zinc-900"
+              disabled={isSaving}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500 dark:focus:ring-offset-zinc-900"
             >
               <svg
                 className="h-4 w-4"
@@ -265,7 +275,7 @@ export function MorningIntentionCard({
                 <polyline points="17 21 17 13 7 13 7 21" />
                 <polyline points="7 3 7 8 15 8" />
               </svg>
-              Simpan Niat Pagi
+              {isSaving ? 'Menyimpan...' : 'Simpan Niat Pagi'}
             </button>
           </div>
         </div>

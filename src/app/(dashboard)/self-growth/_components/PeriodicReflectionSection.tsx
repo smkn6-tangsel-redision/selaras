@@ -1,6 +1,7 @@
 'use client'
 
-import { useId, useState } from 'react'
+import { useId } from 'react'
+import Link from 'next/link'
 import type {
   PeriodKey,
   PeriodicReflection,
@@ -9,12 +10,12 @@ import type {
 } from '@/types'
 import {
   computePeriodDailyStats,
-  createEmptyPeriodicDraft,
   formatMonthLabel,
   formatWeekRangeLabel,
-  getPeriodicReflection,
+  hasPeriodicContent,
   isValidMonthKey,
   isValidWeekKey,
+  periodicReflectionToDraft,
   shiftISOWeekKey,
   shiftMonthKey,
   type PeriodicDraftInput,
@@ -24,10 +25,11 @@ interface PeriodicReflectionSectionProps {
   periodType: ReflectionPeriodType
   currentPeriodKey: PeriodKey
   selectedPeriodKey: PeriodKey
-  savedReflection: PeriodicReflection | null
+  draft: PeriodicDraftInput
   allReflectionsOfType: PeriodicReflection[]
   allReflectionsStore: PeriodicReflection[]
   dailyLogs: SelfGrowthDailyLog[]
+  isSaving: boolean
   onChangePeriodKey: (key: PeriodKey) => void
   onUpdateDraft: (
     periodType: ReflectionPeriodType,
@@ -40,28 +42,22 @@ interface PeriodicReflectionSectionProps {
     periodKey: PeriodKey,
     input: PeriodicDraftInput
   ) => void
-  onBlurFlush: () => void
-  onDeleteReflection: (
-    periodType: ReflectionPeriodType,
-    periodKey: PeriodKey
-  ) => void
-  onLoadSampleData: () => void
+  onBlurFlush: (periodType: ReflectionPeriodType, periodKey: PeriodKey) => void
 }
 
 export function PeriodicReflectionSection({
   periodType,
   currentPeriodKey,
   selectedPeriodKey,
-  savedReflection,
+  draft,
   allReflectionsOfType,
   allReflectionsStore,
   dailyLogs,
+  isSaving,
   onChangePeriodKey,
   onUpdateDraft,
   onExplicitSave,
   onBlurFlush,
-  onDeleteReflection,
-  onLoadSampleData,
 }: PeriodicReflectionSectionProps) {
   const pickerId = useId()
   const growthId = useId()
@@ -69,20 +65,15 @@ export function PeriodicReflectionSection({
   const skillId = useId()
   const targetId = useId()
 
-  const [confirmDeleteKey, setConfirmDeleteKey] = useState<PeriodKey | null>(
-    null
-  )
-
   const isWeekly = periodType === 'WEEKLY'
   const previousPeriodKey = isWeekly
     ? shiftISOWeekKey(selectedPeriodKey, -1)
     : shiftMonthKey(selectedPeriodKey, -1)
 
-  const previousReflection = getPeriodicReflection(
-    { dailyLogs, periodicReflections: allReflectionsStore },
-    periodType,
-    previousPeriodKey
-  )
+  const previousReflection =
+    allReflectionsStore.find(
+      (r) => r.periodType === periodType && r.periodKey === previousPeriodKey
+    ) ?? null
 
   const periodStats = computePeriodDailyStats(
     dailyLogs,
@@ -90,14 +81,9 @@ export function PeriodicReflectionSection({
     selectedPeriodKey
   )
 
-  const draft: PeriodicDraftInput = savedReflection
-    ? {
-        growthSummary: savedReflection.growthSummary,
-        emotionalLessons: savedReflection.emotionalLessons,
-        skillProgress: savedReflection.skillProgress,
-        nextPeriodTarget: savedReflection.nextPeriodTarget,
-      }
-    : createEmptyPeriodicDraft()
+  const visibleReflections = allReflectionsOfType.filter((item) =>
+    hasPeriodicContent(periodicReflectionToDraft(item))
+  )
 
   const periodTitle = isWeekly ? 'Refleksi Mingguan' : 'Refleksi Bulanan'
   const formattedLabel = isWeekly
@@ -269,9 +255,10 @@ export function PeriodicReflectionSection({
           <textarea
             id={growthId}
             rows={3}
+            maxLength={5000}
             value={draft.growthSummary}
             onChange={(e) => updateField('growthSummary', e.target.value)}
-            onBlur={onBlurFlush}
+            onBlur={() => onBlurFlush(periodType, selectedPeriodKey)}
             placeholder="Mis. Ritme pagi mulai konsisten dan prioritas harian terasa lebih terkendali..."
             className="mt-2 w-full resize-y rounded-xl border border-stone-200 bg-stone-50/50 px-3.5 py-2.5 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-500 dark:focus:bg-zinc-900"
           />
@@ -290,9 +277,10 @@ export function PeriodicReflectionSection({
           <textarea
             id={emotionalId}
             rows={3}
+            maxLength={5000}
             value={draft.emotionalLessons}
             onChange={(e) => updateField('emotionalLessons', e.target.value)}
-            onBlur={onBlurFlush}
+            onBlur={() => onBlurFlush(periodType, selectedPeriodKey)}
             placeholder="Mis. Belajar tidak memaksakan kesempurnaan di awal, melainkan menjaga konsistensi langkah kecil..."
             className="mt-2 w-full resize-y rounded-xl border border-stone-200 bg-stone-50/50 px-3.5 py-2.5 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-500 dark:focus:bg-zinc-900"
           />
@@ -311,9 +299,10 @@ export function PeriodicReflectionSection({
           <textarea
             id={skillId}
             rows={3}
+            maxLength={5000}
             value={draft.skillProgress}
             onChange={(e) => updateField('skillProgress', e.target.value)}
-            onBlur={onBlurFlush}
+            onBlur={() => onBlurFlush(periodType, selectedPeriodKey)}
             placeholder="Mis. Lebih mahir memecah pekerjaan besar menjadi target 45–60 menit tanpa terdistraksi..."
             className="mt-2 w-full resize-y rounded-xl border border-stone-200 bg-stone-50/50 px-3.5 py-2.5 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-500 dark:focus:bg-zinc-900"
           />
@@ -332,9 +321,10 @@ export function PeriodicReflectionSection({
           <textarea
             id={targetId}
             rows={2}
+            maxLength={5000}
             value={draft.nextPeriodTarget}
             onChange={(e) => updateField('nextPeriodTarget', e.target.value)}
-            onBlur={onBlurFlush}
+            onBlur={() => onBlurFlush(periodType, selectedPeriodKey)}
             placeholder={
               isWeekly
                 ? 'Mis. Menuntaskan jurnal 5-in-1 minimal 5 hari dalam minggu depan.'
@@ -346,7 +336,7 @@ export function PeriodicReflectionSection({
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 dark:border-zinc-800">
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Tersimpan untuk kunci periode{' '}
+            Tersimpan ke server untuk kunci periode{' '}
             <code className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] dark:bg-zinc-800">
               {selectedPeriodKey}
             </code>
@@ -354,9 +344,10 @@ export function PeriodicReflectionSection({
           </p>
           <button
             type="submit"
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 dark:focus:ring-offset-zinc-900"
+            disabled={isSaving}
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:focus:ring-offset-zinc-900"
           >
-            Simpan {periodTitle}
+            {isSaving ? 'Menyimpan...' : `Simpan ${periodTitle}`}
           </button>
         </div>
       </form>
@@ -373,31 +364,30 @@ export function PeriodicReflectionSection({
             </p>
           </div>
           <span className="rounded-full bg-stone-100 px-2.5 py-1 text-xs font-medium tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-            {allReflectionsOfType.length} periode
+            {visibleReflections.length} periode
           </span>
         </div>
 
         <div className="mt-4 space-y-2.5">
-          {allReflectionsOfType.length === 0 ? (
+          {visibleReflections.length === 0 ? (
             <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50/70 p-6 text-center dark:border-zinc-700 dark:bg-zinc-950/50">
               <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
                 Belum ada arsip {periodTitle.toLowerCase()}.
               </p>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                Tulis refleksi periode di atas, atau muat contoh data demo untuk melihat arsip mingguan dan bulanan.
+                Tulis refleksi periode di atas, atau coba data contoh lewat{' '}
+                <Link
+                  href="/login"
+                  className="font-medium text-emerald-700 underline hover:text-emerald-800 dark:text-emerald-400"
+                >
+                  Mode Demo di halaman Login
+                </Link>
+                .
               </p>
-              <button
-                type="button"
-                onClick={onLoadSampleData}
-                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-              >
-                Muat Contoh Data Demo
-              </button>
             </div>
           ) : (
-            allReflectionsOfType.map((item) => {
+            visibleReflections.map((item) => {
               const isSelected = item.periodKey === selectedPeriodKey
-              const isConfirming = confirmDeleteKey === item.periodKey
               const label = isWeekly
                 ? formatWeekRangeLabel(item.periodKey)
                 : formatMonthLabel(item.periodKey)
@@ -439,36 +429,6 @@ export function PeriodicReflectionSection({
                           className="rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200 transition hover:bg-emerald-50 dark:bg-zinc-900 dark:text-emerald-400 dark:ring-emerald-800/70 dark:hover:bg-emerald-950/50"
                         >
                           Buka Periode
-                        </button>
-                      )}
-
-                      {isConfirming ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDeleteReflection(periodType, item.periodKey)
-                              setConfirmDeleteKey(null)
-                            }}
-                            className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700"
-                          >
-                            Yakin hapus?
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteKey(null)}
-                            className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                          >
-                            Batal
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteKey(item.periodKey)}
-                          className="rounded-lg px-2 py-1 text-xs text-zinc-500 transition hover:bg-rose-50 hover:text-rose-700 dark:text-zinc-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
-                        >
-                          Hapus
                         </button>
                       )}
                     </div>

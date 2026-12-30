@@ -1,18 +1,23 @@
 import {
   CHARACTER_TRAITS,
+  type ApiErrorResponse,
+  type ApiResponse,
   type CharacterHabitLog,
   type CharacterTrait,
   type DateString,
   type MorningIntention,
 } from '@/types'
-import { addDays, getLastNDates } from '@/lib/dates'
 
-export const MINDFULNESS_STORAGE_KEY = 'selaras:mindfulness:v1'
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
 
-export interface MindfulnessLocalStore {
-  morningIntentions: MorningIntention[]
-  characterHabitLogs: CharacterHabitLog[]
-}
+export type ApiResult<T> =
+  | { ok: true; data: T; message?: string }
+  | {
+      ok: false
+      unauthorized: boolean
+      message: string
+      details?: Partial<Record<string, string[]>>
+    }
 
 export interface DailyHabitDraft {
   completed: boolean
@@ -28,8 +33,6 @@ export interface MindfulnessHistoryEntry {
   completedCount: number
   notesCount: number
 }
-
-const VALID_TRAIT_SET = new Set<string>(CHARACTER_TRAITS.map((t) => t.key))
 
 const INDONESIAN_MONTHS = [
   'Januari',
@@ -148,18 +151,12 @@ export function formatDateShort(dateStr: DateString): string {
   return `${d} ${monthName} ${y}`
 }
 
-export function createClientId(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}-${crypto.randomUUID()}`
-  }
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-}
-
-export function createEmptyStore(): MindfulnessLocalStore {
-  return {
-    morningIntentions: [],
-    characterHabitLogs: [],
-  }
+export function formatTimeShort(date: Date): string {
+  return date.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
 }
 
 export function createEmptyDailyDraftMap(): DailyTraitDraftMap {
@@ -176,231 +173,8 @@ export function createEmptyDailyDraftMap(): DailyTraitDraftMap {
   }
 }
 
-function isMorningIntentionRecord(item: unknown): item is MorningIntention {
-  if (!item || typeof item !== 'object') return false
-  const record = item as Record<string, unknown>
-  return (
-    typeof record.id === 'string' &&
-    typeof record.date === 'string' &&
-    isValidDateString(record.date) &&
-    typeof record.quoteOrPrinciple === 'string' &&
-    typeof record.morningNote === 'string' &&
-    typeof record.concreteApplication === 'string' &&
-    typeof record.createdAt === 'string' &&
-    typeof record.updatedAt === 'string'
-  )
-}
-
-function isCharacterHabitLogRecord(item: unknown): item is CharacterHabitLog {
-  if (!item || typeof item !== 'object') return false
-  const record = item as Record<string, unknown>
-  return (
-    typeof record.id === 'string' &&
-    typeof record.date === 'string' &&
-    isValidDateString(record.date) &&
-    typeof record.trait === 'string' &&
-    VALID_TRAIT_SET.has(record.trait) &&
-    typeof record.completed === 'boolean' &&
-    typeof record.actionNote === 'string' &&
-    typeof record.createdAt === 'string' &&
-    typeof record.updatedAt === 'string'
-  )
-}
-
-function dedupeByKey<T extends { updatedAt: string }>(
-  items: T[],
-  getKey: (item: T) => string
-): T[] {
-  const map = new Map<string, T>()
-  for (const item of items) {
-    const key = getKey(item)
-    const prev = map.get(key)
-    if (!prev || item.updatedAt.localeCompare(prev.updatedAt) >= 0) {
-      map.set(key, item)
-    }
-  }
-  return Array.from(map.values())
-}
-
-export function readMindfulnessStore(): MindfulnessLocalStore {
-  if (typeof window === 'undefined') return createEmptyStore()
-  try {
-    const raw = window.localStorage.getItem(MINDFULNESS_STORAGE_KEY)
-    if (!raw) return createEmptyStore()
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return createEmptyStore()
-    const obj = parsed as Record<string, unknown>
-    const morningIntentions = Array.isArray(obj.morningIntentions)
-      ? dedupeByKey(
-          obj.morningIntentions.filter(isMorningIntentionRecord),
-          (item) => item.date
-        )
-      : []
-    const characterHabitLogs = Array.isArray(obj.characterHabitLogs)
-      ? dedupeByKey(
-          obj.characterHabitLogs.filter(isCharacterHabitLogRecord),
-          (log) => `${log.date}|${log.trait}`
-        )
-      : []
-    return { morningIntentions, characterHabitLogs }
-  } catch {
-    return createEmptyStore()
-  }
-}
-
-export function writeMindfulnessStore(store: MindfulnessLocalStore): boolean {
-  if (typeof window === 'undefined') return false
-  try {
-    window.localStorage.setItem(MINDFULNESS_STORAGE_KEY, JSON.stringify(store))
-    return true
-  } catch {
-    return false
-  }
-}
-
-export function getIntentionByDate(
-  store: MindfulnessLocalStore,
-  date: DateString
-): MorningIntention | null {
-  return store.morningIntentions.find((item) => item.date === date) ?? null
-}
-
-export function getDailyDraftMapForDate(
-  store: MindfulnessLocalStore,
-  date: DateString
-): DailyTraitDraftMap {
-  const draft = createEmptyDailyDraftMap()
-  for (const log of store.characterHabitLogs) {
-    if (log.date === date) {
-      draft[log.trait] = {
-        completed: log.completed,
-        actionNote: log.actionNote,
-      }
-    }
-  }
-  return draft
-}
-
-export function upsertMorningIntentionInStore(
-  store: MindfulnessLocalStore,
-  input: {
-    date: DateString
-    quoteOrPrinciple: string
-    morningNote: string
-    concreteApplication: string
-  },
-  nowIso: string
-): MindfulnessLocalStore {
-  const existing = store.morningIntentions.find((item) => item.date === input.date)
-  const nextIntention: MorningIntention = existing
-    ? {
-        ...existing,
-        quoteOrPrinciple: input.quoteOrPrinciple.trim(),
-        morningNote: input.morningNote.trim(),
-        concreteApplication: input.concreteApplication.trim(),
-        updatedAt: nowIso,
-      }
-    : {
-        id: createClientId('mi'),
-        date: input.date,
-        quoteOrPrinciple: input.quoteOrPrinciple.trim(),
-        morningNote: input.morningNote.trim(),
-        concreteApplication: input.concreteApplication.trim(),
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      }
-
-  const remaining = store.morningIntentions.filter((item) => item.date !== input.date)
+export function createEmptyStreaksMap(): Record<CharacterTrait, number> {
   return {
-    ...store,
-    morningIntentions: [...remaining, nextIntention],
-  }
-}
-
-export function upsertTraitLogInStore(
-  store: MindfulnessLocalStore,
-  input: {
-    date: DateString
-    trait: CharacterTrait
-    completed: boolean
-    actionNote: string
-  },
-  nowIso: string
-): MindfulnessLocalStore {
-  const existing = store.characterHabitLogs.find(
-    (log) => log.date === input.date && log.trait === input.trait
-  )
-
-  // Hapus entri kosong jika tidak dicentang dan tidak ada catatan aksi
-  if (!input.completed && input.actionNote.trim() === '') {
-    if (!existing) return store
-    return {
-      ...store,
-      characterHabitLogs: store.characterHabitLogs.filter(
-        (log) => !(log.date === input.date && log.trait === input.trait)
-      ),
-    }
-  }
-
-  const nextLog: CharacterHabitLog = existing
-    ? {
-        ...existing,
-        completed: input.completed,
-        actionNote: input.actionNote,
-        updatedAt: nowIso,
-      }
-    : {
-        id: createClientId('chl'),
-        date: input.date,
-        trait: input.trait,
-        completed: input.completed,
-        actionNote: input.actionNote,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      }
-
-  const remaining = store.characterHabitLogs.filter(
-    (log) => !(log.date === input.date && log.trait === input.trait)
-  )
-  return {
-    ...store,
-    characterHabitLogs: [...remaining, nextLog],
-  }
-}
-
-export function saveDailyDraftMapInStore(
-  store: MindfulnessLocalStore,
-  date: DateString,
-  draftMap: DailyTraitDraftMap,
-  nowIso: string
-): MindfulnessLocalStore {
-  let nextStore = store
-  for (const traitMeta of CHARACTER_TRAITS) {
-    const entry = draftMap[traitMeta.key]
-    nextStore = upsertTraitLogInStore(
-      nextStore,
-      {
-        date,
-        trait: traitMeta.key,
-        completed: entry.completed,
-        actionNote: entry.actionNote,
-      },
-      nowIso
-    )
-  }
-  return nextStore
-}
-
-/**
- * Menghitung streak aktif berturut-turut untuk setiap Nilai Karakter hingga `today`.
- * Jika hari ini belum dicentang tetapi kemarin sudah dicentang, streak tetap dihitung
- * dari kemarin agar progres tidak langsung terlihat 0 sebelum user mengisi hari ini.
- */
-export function computeTraitStreaks(
-  logs: CharacterHabitLog[],
-  today: DateString
-): Record<CharacterTrait, number> {
-  const result: Record<CharacterTrait, number> = {
     DISCIPLINE: 0,
     EMPATHY: 0,
     PATIENCE: 0,
@@ -411,114 +185,59 @@ export function computeTraitStreaks(
     HUMILITY: 0,
     RESPONSIBILITY: 0,
   }
+}
 
-  if (!isValidDateString(today)) return result
-
-  const completedDatesByTrait = new Map<CharacterTrait, Set<DateString>>()
-  for (const traitMeta of CHARACTER_TRAITS) {
-    completedDatesByTrait.set(traitMeta.key, new Set())
-  }
-
+export function logsToDraftMap(logs: CharacterHabitLog[]): DailyTraitDraftMap {
+  const draft = createEmptyDailyDraftMap()
   for (const log of logs) {
-    if (log.completed && log.date <= today) {
-      completedDatesByTrait.get(log.trait)?.add(log.date)
+    draft[log.trait] = {
+      completed: log.completed,
+      actionNote: log.actionNote,
     }
   }
+  return draft
+}
 
-  const yesterday = addDays(today, -1)
+/**
+ * Menggabungkan streak dari respons server tanggal aktif dan tanggal kemarin.
+ * Jika suatu trait belum punya baris log pada tanggal aktif, streak mewarisi
+ * `currentStreak` kemarin hanya bila kemarin `completed === true` (selaras
+ * dengan `computeStreak` di server).
+ */
+export function computeStreaksFromServerLogs(
+  dayLogs: CharacterHabitLog[],
+  prevLogs: CharacterHabitLog[]
+): Record<CharacterTrait, number> {
+  const result = createEmptyStreaksMap()
+  const dayByTrait = new Map<CharacterTrait, CharacterHabitLog>()
+  for (const log of dayLogs) {
+    dayByTrait.set(log.trait, log)
+  }
+  const prevByTrait = new Map<CharacterTrait, CharacterHabitLog>()
+  for (const log of prevLogs) {
+    prevByTrait.set(log.trait, log)
+  }
 
   for (const traitMeta of CHARACTER_TRAITS) {
-    const dates = completedDatesByTrait.get(traitMeta.key)
-    if (!dates || dates.size === 0) continue
-
-    let cursor: DateString | null = null
-    if (dates.has(today)) {
-      cursor = today
-    } else if (dates.has(yesterday)) {
-      cursor = yesterday
+    const dayLog = dayByTrait.get(traitMeta.key)
+    if (dayLog && typeof dayLog.currentStreak === 'number') {
+      result[traitMeta.key] = dayLog.currentStreak
+      continue
     }
-
-    if (!cursor) continue
-
-    let streak = 0
-    while (dates.has(cursor)) {
-      streak += 1
-      cursor = addDays(cursor, -1)
+    const prevLog = prevByTrait.get(traitMeta.key)
+    if (
+      prevLog &&
+      prevLog.completed &&
+      typeof prevLog.currentStreak === 'number'
+    ) {
+      result[traitMeta.key] = prevLog.currentStreak
     }
-    result[traitMeta.key] = streak
   }
 
   return result
 }
 
-export interface CopyPreviousActionsResult {
-  previousDate: DateString
-  nextDraftMap: DailyTraitDraftMap
-  copiedCount: number
-  preservedCount: number
-  availablePreviousCount: number
-}
-
-/**
- * Menyalin kolom `actionNote` dari hari sebelumnya ke hari target hanya pada kolom
- * yang masih kosong agar catatan yang sudah ditulis tidak tertimpa secara tidak sengaja.
- */
-export function copyPreviousDayActions(
-  store: MindfulnessLocalStore,
-  targetDate: DateString,
-  currentDraftMap: DailyTraitDraftMap
-): CopyPreviousActionsResult {
-  const previousDate = addDays(targetDate, -1)
-  const previousLogs = store.characterHabitLogs.filter(
-    (log) => log.date === previousDate && log.actionNote.trim().length > 0
-  )
-
-  const prevNoteByTrait = new Map<CharacterTrait, string>()
-  for (const log of previousLogs) {
-    prevNoteByTrait.set(log.trait, log.actionNote.trim())
-  }
-
-  const nextDraftMap: DailyTraitDraftMap = { ...currentDraftMap }
-  let copiedCount = 0
-  let preservedCount = 0
-
-  for (const traitMeta of CHARACTER_TRAITS) {
-    const trait = traitMeta.key
-    const prevNote = prevNoteByTrait.get(trait)
-    if (!prevNote) continue
-
-    const currentEntry = currentDraftMap[trait]
-    if (currentEntry.actionNote.trim().length === 0) {
-      nextDraftMap[trait] = {
-        ...currentEntry,
-        actionNote: prevNote,
-      }
-      copiedCount += 1
-    } else {
-      preservedCount += 1
-    }
-  }
-
-  return {
-    previousDate,
-    nextDraftMap,
-    copiedCount,
-    preservedCount,
-    availablePreviousCount: prevNoteByTrait.size,
-  }
-}
-
-export function deleteDayFromStore(
-  store: MindfulnessLocalStore,
-  date: DateString
-): MindfulnessLocalStore {
-  return {
-    morningIntentions: store.morningIntentions.filter((item) => item.date !== date),
-    characterHabitLogs: store.characterHabitLogs.filter((log) => log.date !== date),
-  }
-}
-
-function hasIntentionContent(intention: MorningIntention | null): boolean {
+export function hasIntentionContent(intention: MorningIntention | null): boolean {
   if (!intention) return false
   return (
     intention.quoteOrPrinciple.trim().length > 0 ||
@@ -528,25 +247,28 @@ function hasIntentionContent(intention: MorningIntention | null): boolean {
 }
 
 export function buildHistoryEntries(
-  store: MindfulnessLocalStore
+  morningIntentions: MorningIntention[],
+  habitsByDate: Record<DateString, CharacterHabitLog[]>
 ): MindfulnessHistoryEntry[] {
   const byDate = new Map<
     DateString,
     { intention: MorningIntention | null; logs: CharacterHabitLog[] }
   >()
 
-  for (const intention of store.morningIntentions) {
+  for (const intention of morningIntentions) {
     if (!hasIntentionContent(intention)) continue
     const bucket = byDate.get(intention.date) ?? { intention: null, logs: [] }
     bucket.intention = intention
     byDate.set(intention.date, bucket)
   }
 
-  for (const log of store.characterHabitLogs) {
-    if (!log.completed && log.actionNote.trim().length === 0) continue
-    const bucket = byDate.get(log.date) ?? { intention: null, logs: [] }
-    bucket.logs.push(log)
-    byDate.set(log.date, bucket)
+  for (const logs of Object.values(habitsByDate)) {
+    for (const log of logs) {
+      if (!log.completed && log.actionNote.trim().length === 0) continue
+      const bucket = byDate.get(log.date) ?? { intention: null, logs: [] }
+      bucket.logs.push(log)
+      byDate.set(log.date, bucket)
+    }
   }
 
   const traitOrder = new Map<CharacterTrait, number>(
@@ -629,108 +351,146 @@ export function filterHistoryEntries(
   })
 }
 
-const SAMPLE_ACTIONS: Record<CharacterTrait, string[]> = {
-  DISCIPLINE: [
-    'Mulai sesi fokus pagi tepat pukul 08.30 tanpa menunda',
-    'Menutup tab hiburan selama 2 jam kerja mendalam',
-  ],
-  EMPATHY: [
-    'Menanyakan kabar teman kelompok yang terlihat kelelahan',
-    'Mendengarkan cerita rekan tanpa langsung memberi penilaian',
-  ],
-  PATIENCE: [
-    'Tetap tenang saat menghadapi error build berulang',
-    'Menunggu giliran berbicara saat diskusi berlangsung',
-  ],
-  HONESTY: [
-    'Menyampaikan progres sebenarnya saat evaluasi harian',
-    'Mengakui keterbatasan waktu dan langsung menyusun ulang prioritas',
-  ],
-  FOCUS: [
-    'Menyelesaikan satu tugas utama hingga tuntas sebelum berpindah',
-    'Menaruh HP di ruangan terpisah selama sesi belajar',
-  ],
-  GRATITUDE: [
-    'Menulis 3 hal sederhana yang berjalan baik hari ini',
-    'Mengucapkan terima kasih ke rekan yang membantu review tugas',
-  ],
-  RESILIENCE: [
-    'Kembali melanjutkan pengerjaan setelah istirahat 10 menit saat buntu',
-    'Mencari sudut pandang baru ketika cara pertama belum berhasil',
-  ],
-  HUMILITY: [
-    'Menerima masukan desain dengan pikiran terbuka',
-    'Bertanya tanpa gengsi ketika ada konsep yang belum dipahami',
-  ],
-  RESPONSIBILITY: [
-    'Mengirim pembaruan progres tepat waktu sesuai kesepakatan tim',
-    'Merapikan catatan setelah sesi kerja selesai',
-  ],
+// -----------------------------------------------------------------------------
+// REST API Client (/api/mindfulness/intentions & /api/mindfulness/habits)
+// -----------------------------------------------------------------------------
+
+function formatApiErrorMessage(error: ApiErrorResponse['error']): string {
+  if (error.details) {
+    for (const messages of Object.values(error.details)) {
+      if (messages && messages.length > 0 && messages[0]) {
+        return messages[0]
+      }
+    }
+  }
+  return error.message || 'Terjadi kesalahan pada server.'
 }
 
-export function buildSampleMindfulnessStore(
-  today: DateString,
-  nowIso: string
-): MindfulnessLocalStore {
-  const dates = getLastNDates(7, today)
-  const morningIntentions: MorningIntention[] = []
-  const characterHabitLogs: CharacterHabitLog[] = []
+async function requestJson<T>(
+  input: string,
+  init?: RequestInit
+): Promise<ApiResult<T>> {
+  try {
+    const response = await fetch(input, {
+      cache: 'no-store',
+      ...init,
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+    })
 
-  const notes = [
-    'Mengawali pagi dengan napas tenang dan fokus hadir penuh pada satu prioritas.',
-    'Menjaga ritme kerja agar tidak terburu-buru dan tetap ramah pada diri sendiri.',
-    'Menyediakan ruang jeda di antara aktivitas supaya pikiran tetap jernih.',
-  ]
-  const applications = [
-    'Mendengarkan rekan hingga selesai sebelum menanggapi saat rapat.',
-    'Memecah pekerjaan besar menjadi 3 langkah kecil yang langsung dikerjakan.',
-    'Menonaktifkan notifikasi non-darurat selama sesi fokus 90 menit.',
-  ]
-
-  dates.forEach((date, dayIndex) => {
-    const isToday = dayIndex === dates.length - 1
-    // Sisakan hari ini kosong agar user bisa langsung mencoba form & Salin Aksi Hari Sebelumnya
-    if (!isToday) {
-      morningIntentions.push({
-        id: `demo-mi-${date}`,
-        date,
-        quoteOrPrinciple: QUOTE_PRESETS[dayIndex % QUOTE_PRESETS.length],
-        morningNote: notes[dayIndex % notes.length],
-        concreteApplication: applications[dayIndex % applications.length],
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      })
+    let parsed: ApiResponse<T> | null = null
+    try {
+      parsed = (await response.json()) as ApiResponse<T>
+    } catch {
+      parsed = null
     }
 
-    CHARACTER_TRAITS.forEach((traitMeta, tIdx) => {
-      // Buat pola streak realistis di beberapa nilai karakter utama
-      const isStreakTrait = tIdx === 0 || tIdx === 4 || tIdx === 5
-      const completed = isToday
-        ? tIdx === 0 || tIdx === 5
-        : isStreakTrait
-          ? true
-          : (dayIndex + tIdx) % 3 !== 0
-
-      const actionPool = SAMPLE_ACTIONS[traitMeta.key]
-      const actionNote = isToday
-        ? ''
-        : completed
-          ? actionPool[dayIndex % actionPool.length]
-          : ''
-
-      if (completed || actionNote.length > 0) {
-        characterHabitLogs.push({
-          id: `demo-chl-${date}-${traitMeta.key}`,
-          date,
-          trait: traitMeta.key,
-          completed,
-          actionNote,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        })
+    if (
+      response.status === 401 ||
+      (parsed && !parsed.success && parsed.error.code === 'UNAUTHORIZED')
+    ) {
+      return {
+        ok: false,
+        unauthorized: true,
+        message:
+          parsed && !parsed.success
+            ? parsed.error.message
+            : 'Sesi belum aktif. Silakan masuk terlebih dahulu.',
       }
-    })
-  })
+    }
 
-  return { morningIntentions, characterHabitLogs }
+    if (!parsed) {
+      return {
+        ok: false,
+        unauthorized: false,
+        message: `Respons server tidak valid (HTTP ${response.status}).`,
+      }
+    }
+
+    if (!response.ok || !parsed.success) {
+      const errObj = !parsed.success
+        ? parsed.error
+        : {
+            code: 'INTERNAL_ERROR' as const,
+            message: `Permintaan gagal (HTTP ${response.status}).`,
+          }
+      return {
+        ok: false,
+        unauthorized: false,
+        message: formatApiErrorMessage(errObj),
+        details: errObj.details,
+      }
+    }
+
+    return {
+      ok: true,
+      data: parsed.data,
+      message: parsed.message,
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        unauthorized: false,
+        message: 'Permintaan dibatalkan.',
+      }
+    }
+    return {
+      ok: false,
+      unauthorized: false,
+      message: 'Gagal terhubung ke server. Periksa koneksi internetmu.',
+    }
+  }
+}
+
+export async function fetchMorningIntentions(
+  signal?: AbortSignal
+): Promise<ApiResult<MorningIntention[]>> {
+  return requestJson<MorningIntention[]>('/api/mindfulness/intentions', {
+    method: 'GET',
+    signal,
+  })
+}
+
+export async function saveMorningIntention(input: {
+  date: DateString
+  quoteOrPrinciple: string
+  morningNote: string
+  concreteApplication: string
+}): Promise<ApiResult<MorningIntention>> {
+  return requestJson<MorningIntention>('/api/mindfulness/intentions', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function fetchCharacterHabits(
+  date: DateString,
+  options?: { copyFrom?: DateString; signal?: AbortSignal }
+): Promise<ApiResult<CharacterHabitLog[]>> {
+  const params = new URLSearchParams({ date })
+  if (options?.copyFrom) {
+    params.set('copyFrom', options.copyFrom)
+  }
+  return requestJson<CharacterHabitLog[]>(
+    `/api/mindfulness/habits?${params.toString()}`,
+    {
+      method: 'GET',
+      signal: options?.signal,
+    }
+  )
+}
+
+export async function saveCharacterHabit(input: {
+  date: DateString
+  trait: CharacterTrait
+  completed: boolean
+  actionNote: string
+}): Promise<ApiResult<CharacterHabitLog>> {
+  return requestJson<CharacterHabitLog>('/api/mindfulness/habits', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
 }

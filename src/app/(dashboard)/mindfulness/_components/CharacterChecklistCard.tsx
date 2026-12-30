@@ -18,9 +18,12 @@ interface CharacterChecklistCardProps {
   draftMap: DailyTraitDraftMap
   streaks: Record<CharacterTrait, number>
   hasPreviousDayActions: boolean
+  isLoadingDay: boolean
+  isCopying: boolean
+  isSavingChecklist: boolean
   onToggleTrait: (trait: CharacterTrait, completed: boolean) => void
   onChangeActionNote: (trait: CharacterTrait, actionNote: string) => void
-  onBlurActionNote: () => void
+  onBlurActionNote: (trait: CharacterTrait) => void
   onCopyPreviousActions: () => void
   onSaveChecklist: () => void
 }
@@ -31,6 +34,9 @@ export function CharacterChecklistCard({
   draftMap,
   streaks,
   hasPreviousDayActions,
+  isLoadingDay,
+  isCopying,
+  isSavingChecklist,
   onToggleTrait,
   onChangeActionNote,
   onBlurActionNote,
@@ -87,9 +93,10 @@ export function CharacterChecklistCard({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={isCopying || isLoadingDay}
             onClick={onCopyPreviousActions}
             title={`Salin catatan tindakan nyata dari ${formatDateShort(previousDate)}`}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-medium text-zinc-700 transition hover:border-teal-300 hover:bg-teal-50/70 hover:text-teal-900 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-teal-700 dark:hover:bg-teal-950/50 dark:hover:text-teal-200"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-medium text-zinc-700 transition hover:border-teal-300 hover:bg-teal-50/70 hover:text-teal-900 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-teal-700 dark:hover:bg-teal-950/50 dark:hover:text-teal-200"
           >
             <svg
               className="h-3.5 w-3.5 shrink-0"
@@ -104,7 +111,7 @@ export function CharacterChecklistCard({
               <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
               <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
             </svg>
-            Salin Aksi Hari Sebelumnya
+            {isCopying ? 'Menyalin...' : 'Salin Aksi Hari Sebelumnya'}
           </button>
         </div>
       </div>
@@ -113,7 +120,9 @@ export function CharacterChecklistCard({
       <div className="mt-4 rounded-xl bg-stone-50 p-3.5 dark:bg-zinc-950/70">
         <div className="flex items-center justify-between text-xs font-medium">
           <span className="text-zinc-700 dark:text-zinc-300">
-            Capaian karakter tanggal ini
+            {isLoadingDay
+              ? 'Memuat checklist dari server...'
+              : 'Capaian karakter tanggal ini'}
           </span>
           <span className="tabular-nums text-emerald-700 dark:text-emerald-400">
             {completedCount}/{CHARACTER_TRAITS.length} nilai ({progressPercent}%)
@@ -125,15 +134,19 @@ export function CharacterChecklistCard({
             style={{ width: `${progressPercent}%` }}
           />
         </div>
-        {!hasPreviousDayActions && (
+        {!isLoadingDay && !hasPreviousDayActions && (
           <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-            Catatan kemarin ({formatDateShort(previousDate)}) masih kosong — tombol salin akan aktif mengisi kolom yang kosong saat kemarin memiliki tindakan tercatat.
+            Catatan kemarin ({formatDateShort(previousDate)}) masih kosong — tombol salin akan mengisi kolom kosong saat kemarin memiliki tindakan tercatat.
           </p>
         )}
       </div>
 
       {/* Daftar 9 Nilai Karakter */}
-      <div className="mt-4 space-y-3">
+      <div
+        className={`mt-4 space-y-3 transition-opacity ${
+          isLoadingDay ? 'pointer-events-none opacity-60' : ''
+        }`}
+      >
         {CHARACTER_TRAITS.map((traitMeta, index) => {
           const entry = draftMap[traitMeta.key]
           const streak = streaks[traitMeta.key]
@@ -186,7 +199,7 @@ export function CharacterChecklistCard({
                 </label>
 
                 <span
-                  title="Streak aktif berturut-turut hingga hari ini"
+                  title="Streak aktif berturut-turut hingga tanggal ini"
                   className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium tabular-nums ${
                     streak > 0
                       ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/60'
@@ -216,11 +229,12 @@ export function CharacterChecklistCard({
                 <input
                   id={noteInputId}
                   type="text"
+                  maxLength={2000}
                   value={entry.actionNote}
                   onChange={(e) =>
                     onChangeActionNote(traitMeta.key, e.target.value)
                   }
-                  onBlur={onBlurActionNote}
+                  onBlur={() => onBlurActionNote(traitMeta.key)}
                   placeholder={guide.placeholder}
                   className="w-full rounded-lg border border-stone-200 bg-white/90 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-zinc-700/80 dark:bg-zinc-950/80 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-500"
                 />
@@ -232,14 +246,15 @@ export function CharacterChecklistCard({
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 dark:border-zinc-800">
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          Centang dan tindakan nyata otomatis tersimpan di penyimpanan lokal perangkat.
+          Centang dan tindakan nyata otomatis tersimpan ke server.
         </p>
         <button
           type="button"
+          disabled={isSavingChecklist || isLoadingDay}
           onClick={onSaveChecklist}
-          className="inline-flex items-center gap-2 rounded-xl border border-emerald-600/20 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60"
+          className="inline-flex items-center gap-2 rounded-xl border border-emerald-600/20 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-emerald-500/30 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60"
         >
-          Simpan Checklist
+          {isSavingChecklist ? 'Menyimpan...' : 'Simpan Checklist'}
         </button>
       </div>
     </section>

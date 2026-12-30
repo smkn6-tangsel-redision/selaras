@@ -1,22 +1,33 @@
 "use client";
 
-import React, {
-  startTransition,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-import { useSelarasShell } from "@/components/ui/ThemeProvider";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  SETTINGS_UPDATED_EVENT,
+  useSelarasShell,
+} from "@/components/ui/ThemeProvider";
 import { getTodayDateString } from "@/lib/dates";
-import type { ExportPayload, ModuleKey, ThemePreference } from "@/types";
+import type {
+  ExportPayload,
+  ModuleKey,
+  ThemePreference,
+  UserProfile,
+  UserSettings,
+} from "@/types";
 import {
   MODULE_METADATA,
-  applyImportedPayload,
-  clearAllModuleLocalData,
-  collectExportPayload,
-  getLocalDataSummary,
+  exportBackupFromServer,
+  fetchCurrentUser,
+  fetchUserSettings,
+  formatTimeShort,
+  importBackupToServer,
+  patchUserSettings,
+  summarizeExportPayload,
+  summarizeImportedCounts,
   validateExportPayload,
-  type LocalDataSummary,
+  type SaveStatus,
+  type ServerDataSummary,
 } from "../_lib/settings-storage";
 
 interface FeedbackNotice {
@@ -27,7 +38,7 @@ interface FeedbackNotice {
 interface PendingImportState {
   fileName: string;
   payload: ExportPayload;
-  summary: LocalDataSummary;
+  summary: ServerDataSummary;
 }
 
 const THEME_CHOICES: ReadonlyArray<{
@@ -52,40 +63,109 @@ const THEME_CHOICES: ReadonlyArray<{
   },
 ];
 
-const EMPTY_SUMMARY: LocalDataSummary = {
-  professional: 0,
-  selfGrowth: 0,
-  coding: 0,
-  habits: 0,
-  character: 0,
-  mindfulness: 0,
-  total: 0,
-};
-
 export function SettingsWorkspace() {
-  const { theme, resolvedTheme, setTheme, enabledModules, setEnabledModules, mounted } =
-    useSelarasShell();
+  const router = useRouter();
+  const {
+    theme,
+    resolvedTheme,
+    setTheme,
+    enabledModules,
+    setEnabledModules,
+    mounted,
+  } = useSelarasShell();
+
+  const shellActionsRef = useRef({ setTheme, setEnabledModules });
+  useEffect(() => {
+    shellActionsRef.current = { setTheme, setEnabledModules };
+  }, [setTheme, setEnabledModules]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mutationSeqRef = useRef(0);
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [unauthorized, setUnauthorized] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const [isSummaryLoading, setIsSummaryLoading] = useState(false);
+
   const [today, setToday] = useState("");
-  const [summary, setSummary] = useState<LocalDataSummary>(EMPTY_SUMMARY);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [summary, setSummary] = useState<ServerDataSummary | null>(null);
   const [notice, setNotice] = useState<FeedbackNotice | null>(null);
   const [pendingImport, setPendingImport] = useState<PendingImportState | null>(
     null
   );
-  const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  const syncShellWithSettings = useCallback(
+    (next: Pick<UserSettings, "theme" | "enabledModules">) => {
+      shellActionsRef.current.setTheme(next.theme);
+      shellActionsRef.current.setEnabledModules(next.enabledModules);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event(SETTINGS_UPDATED_EVENT));
+      }
+    },
+    []
+  );
 
   useEffect(() => {
+    const controller = new AbortController();
     const todayStr = getTodayDateString();
-    const initialSummary = getLocalDataSummary();
-    startTransition(() => {
+
+    async function loadSettingsAndSummary() {
+      const [settingsRes, userRes] = await Promise.all([
+        fetchUserSettings(controller.signal),
+        fetchCurrentUser(controller.signal),
+      ]);
+
+      if (controller.signal.aborted) return;
+
       setToday(todayStr);
-      setSummary(initialSummary);
-    });
-  }, []);
+
+      if (!settingsRes.ok) {
+        if (settingsRes.unauthorized) {
+          setUnauthorized(true);
+          setLoadError(null);
+        } else {
+          setUnauthorized(false);
+          setLoadError(settingsRes.message);
+        }
+        setIsLoading(false);
+        return;
+      }
+
+      syncShellWithSettings(settingsRes.data);
+      setUserProfile(userRes.ok ? userRes.data : null);
+      setUnauthorized(false);
+      setSessionExpired(false);
+      setLoadError(null);
+      setSaveStatus("idle");
+      setIsLoading(false);
+
+      // Muat ringkasan jumlah item server dari /api/settings/export di latar belakang
+      setIsSummaryLoading(true);
+      const exportRes = await exportBackupFromServer(controller.signal);
+      if (controller.signal.aborted) return;
+      setIsSummaryLoading(false);
+      if (exportRes.ok) {
+        setSummary(summarizeExportPayload(exportRes.data));
+      }
+    }
+
+    void loadSettingsAndSummary();
+
+    return () => {
+      controller.abort();
+    };
+  }, [reloadNonce, syncShellWithSettings]);
 
   useEffect(() => {
-    if (!pendingImport) return;
+    if (!pendingImport || isImporting) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setPendingImport(null);
@@ -93,58 +173,123 @@ export function SettingsWorkspace() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pendingImport]);
+  }, [pendingImport, isImporting]);
 
-  function refreshSummary() {
-    setSummary(getLocalDataSummary());
+  function handleRetryLoad() {
+    setIsLoading(true);
+    setLoadError(null);
+    setUnauthorized(false);
+    setReloadNonce((n) => n + 1);
   }
 
-  function handleToggleModule(moduleKey: ModuleKey) {
-    const next = {
+  async function handleToggleModule(moduleKey: ModuleKey) {
+    const prevModules = { ...enabledModules };
+    const nextValue = !enabledModules[moduleKey];
+    const nextModules = {
       ...enabledModules,
-      [moduleKey]: !enabledModules[moduleKey],
+      [moduleKey]: nextValue,
     };
-    try {
-      setEnabledModules(next);
-      setNotice({
-        tone: "success",
-        text: `Visibilitas modul "${
-          MODULE_METADATA.find((m) => m.key === moduleKey)?.label ?? moduleKey
-        }" diperbarui.`,
-      });
-    } catch {
+
+    const reqId = ++mutationSeqRef.current;
+    setEnabledModules(nextModules);
+    setSaveStatus("saving");
+    setNotice(null);
+
+    const res = await patchUserSettings({
+      enabledModules: { [moduleKey]: nextValue },
+    });
+
+    if (!res.ok) {
+      if (mutationSeqRef.current === reqId) {
+        setEnabledModules(prevModules);
+      }
+      setSaveStatus("error");
+      if (res.unauthorized) {
+        setSessionExpired(true);
+      }
       setNotice({
         tone: "error",
-        text: "Gagal menyimpan preferensi modul ke penyimpanan lokal browser.",
+        text: res.message,
       });
+      return;
     }
+
+    if (mutationSeqRef.current === reqId) {
+      syncShellWithSettings(res.data);
+      setSaveStatus("saved");
+      setLastSavedAt(formatTimeShort(new Date()));
+    }
+
+    setNotice({
+      tone: "success",
+      text: `Visibilitas modul "${
+        MODULE_METADATA.find((m) => m.key === moduleKey)?.label ?? moduleKey
+      }" diperbarui di server.`,
+    });
   }
 
-  function handleSelectTheme(nextTheme: ThemePreference) {
-    try {
-      setTheme(nextTheme);
-      setNotice({
-        tone: "success",
-        text: `Tema diubah ke "${
-          THEME_CHOICES.find((t) => t.value === nextTheme)?.label ?? nextTheme
-        }".`,
-      });
-    } catch {
+  async function handleSelectTheme(nextTheme: ThemePreference) {
+    const prevTheme = theme;
+    const reqId = ++mutationSeqRef.current;
+    setTheme(nextTheme);
+    setSaveStatus("saving");
+    setNotice(null);
+
+    const res = await patchUserSettings({ theme: nextTheme });
+
+    if (!res.ok) {
+      if (mutationSeqRef.current === reqId) {
+        setTheme(prevTheme);
+      }
+      setSaveStatus("error");
+      if (res.unauthorized) {
+        setSessionExpired(true);
+      }
       setNotice({
         tone: "error",
-        text: "Gagal menyimpan preferensi tema ke penyimpanan lokal browser.",
+        text: res.message,
       });
+      return;
     }
+
+    if (mutationSeqRef.current === reqId) {
+      syncShellWithSettings(res.data);
+      setSaveStatus("saved");
+      setLastSavedAt(formatTimeShort(new Date()));
+    }
+
+    setNotice({
+      tone: "success",
+      text: `Tema diubah ke "${
+        THEME_CHOICES.find((t) => t.value === nextTheme)?.label ?? nextTheme
+      }" dan tersimpan di server.`,
+    });
   }
 
-  function handleExportJson() {
+  async function handleExportJson() {
+    setIsExporting(true);
+    setSaveStatus("saving");
+    setNotice(null);
+
+    const res = await exportBackupFromServer();
+    setIsExporting(false);
+
+    if (!res.ok) {
+      setSaveStatus("error");
+      if (res.unauthorized) {
+        setSessionExpired(true);
+      }
+      setNotice({
+        tone: "error",
+        text: res.message,
+      });
+      return;
+    }
+
     try {
-      const exportedAt = new Date().toISOString();
       const dateStamp = today || getTodayDateString();
-      const { payload, warnings } = collectExportPayload(exportedAt, {
-        theme,
-        enabledModules,
-      });
+      const payload = res.data;
+      setSummary(summarizeExportPayload(payload));
 
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: "application/json;charset=utf-8",
@@ -160,21 +305,17 @@ export function SettingsWorkspace() {
         URL.revokeObjectURL(url);
       }, 1000);
 
-      setNotice(
-        warnings.length > 0
-          ? {
-              tone: "info",
-              text: `File backup diunduh (ExportPayload v1.0), tetapi ada catatan: ${warnings.join("; ")}.`,
-            }
-          : {
-              tone: "success",
-              text: `Backup JSON berhasil diunduh (selaras-backup-${dateStamp}.json, versi 1.0).`,
-            }
-      );
+      setSaveStatus("saved");
+      setLastSavedAt(formatTimeShort(new Date()));
+      setNotice({
+        tone: "success",
+        text: `Backup JSON dari server berhasil diunduh (selaras-backup-${dateStamp}.json, versi ${payload.version}).`,
+      });
     } catch {
+      setSaveStatus("error");
       setNotice({
         tone: "error",
-        text: "Gagal membuat file backup JSON. Pastikan izin penyimpanan browser aktif.",
+        text: "Gagal mengunduh file backup JSON di browser.",
       });
     }
   }
@@ -220,44 +361,117 @@ export function SettingsWorkspace() {
     }
   }
 
-  function handleConfirmImport() {
-    if (!pendingImport) return;
-    const nowIso = new Date().toISOString();
-    const result = applyImportedPayload(pendingImport.payload, nowIso);
-    setPendingImport(null);
-    refreshSummary();
+  async function handleConfirmImport() {
+    if (!pendingImport || isImporting) return;
+    const importTarget = pendingImport;
 
-    if (!result.ok) {
+    setIsImporting(true);
+    setSaveStatus("saving");
+    setNotice(null);
+
+    const importRes = await importBackupToServer(importTarget.payload);
+
+    if (!importRes.ok) {
+      setIsImporting(false);
+      setPendingImport(null);
+      setSaveStatus("error");
+      if (importRes.unauthorized) {
+        setSessionExpired(true);
+      }
       setNotice({
         tone: "error",
-        text: `Import tidak sepenuhnya tersimpan. Gagal menulis: ${result.failedKeys.join(", ")}.`,
+        text: `Import gagal: ${importRes.message}`,
       });
       return;
     }
 
+    // Refresh settings dari server lalu sinkronkan useSelarasShell()
+    const freshSettingsRes = await fetchUserSettings();
+    if (freshSettingsRes.ok) {
+      syncShellWithSettings(freshSettingsRes.data);
+    } else {
+      syncShellWithSettings(importTarget.payload.settings);
+    }
+
+    const updatedSummary = summarizeImportedCounts(
+      importRes.data.importedCounts
+    );
+    setSummary(updatedSummary);
+    setPendingImport(null);
+    setIsImporting(false);
+    setSaveStatus("saved");
+    setLastSavedAt(formatTimeShort(new Date()));
     setNotice({
       tone: "success",
-      text: `Data backup "${pendingImport.fileName}" (${pendingImport.summary.total} item) berhasil diimpor.`,
+      text:
+        importRes.message ??
+        `Data backup "${importTarget.fileName}" (${updatedSummary.total} item) berhasil diimpor ke server.`,
     });
+    router.refresh();
   }
 
-  function handleClearAllLocal() {
-    const result = clearAllModuleLocalData();
-    setConfirmClearAll(false);
-    refreshSummary();
+  if (isLoading) {
+    return (
+      <div className="space-y-6">
+        <div className="h-28 animate-pulse rounded-2xl border border-stone-200 bg-white dark:border-emerald-950/60 dark:bg-[#141b18]" />
+        <div className="h-44 animate-pulse rounded-2xl border border-stone-200 bg-white dark:border-emerald-950/60 dark:bg-[#141b18]" />
+        <div className="h-80 animate-pulse rounded-2xl border border-stone-200 bg-white dark:border-emerald-950/60 dark:bg-[#141b18]" />
+      </div>
+    );
+  }
 
-    if (!result.ok) {
-      setNotice({
-        tone: "error",
-        text: "Gagal menghapus sebagian data lokal di browser.",
-      });
-      return;
-    }
+  if (unauthorized) {
+    return (
+      <section className="rounded-2xl border border-stone-200/90 bg-white p-6 text-center shadow-xs dark:border-emerald-950/60 dark:bg-[#141b18] sm:p-8">
+        <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/60">
+          Autentikasi Diperlukan (401)
+        </span>
+        <h1 className="mt-3 text-xl font-semibold text-stone-900 dark:text-stone-50">
+          Masuk untuk Mengelola Pengaturan &amp; Backup
+        </h1>
+        <p className="mx-auto mt-2 max-w-md text-sm text-stone-600 dark:text-stone-400">
+          Preferensi tema, modul aktif, serta ekspor dan impor data JSON tersambung ke akunmu di server. Silakan masuk atau aktifkan Mode Demo.
+        </p>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+          <Link
+            href="/login"
+            className="inline-flex items-center rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-700"
+          >
+            Masuk / Mode Demo
+          </Link>
+          <button
+            type="button"
+            onClick={handleRetryLoad}
+            className="inline-flex items-center rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5 text-sm font-medium text-stone-700 transition hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#18211d] dark:text-stone-200 dark:hover:bg-emerald-950/50"
+          >
+            Coba Muat Ulang
+          </button>
+        </div>
+      </section>
+    );
+  }
 
-    setNotice({
-      tone: "info",
-      text: "Seluruh data jurnal lokal telah dikosongkan. Preferensi tema & modul tetap dipertahankan.",
-    });
+  if (loadError) {
+    return (
+      <section
+        role="alert"
+        className="rounded-2xl border border-rose-200 bg-rose-50/70 p-6 text-center shadow-xs dark:border-rose-900/60 dark:bg-rose-950/30 sm:p-8"
+      >
+        <h1 className="text-lg font-semibold text-rose-900 dark:text-rose-200">
+          Gagal Memuat Pengaturan
+        </h1>
+        <p className="mt-2 text-sm text-rose-700 dark:text-rose-300">
+          {loadError}
+        </p>
+        <button
+          type="button"
+          onClick={handleRetryLoad}
+          className="mt-4 inline-flex items-center rounded-xl bg-rose-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-rose-700"
+        >
+          Muat Ulang
+        </button>
+      </section>
+    );
   }
 
   const activeModuleCount = MODULE_METADATA.filter(
@@ -268,21 +482,81 @@ export function SettingsWorkspace() {
     <div className="space-y-6">
       {/* Header */}
       <header className="rounded-2xl border border-stone-200/90 bg-white p-5 shadow-xs dark:border-emerald-950/60 dark:bg-[#141b18] sm:p-6">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/60">
-            Preferensi &amp; Data
-          </span>
-          <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/60">
-            Mode Penyimpanan Lokal
-          </span>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/60">
+                Preferensi &amp; Data
+              </span>
+              <span
+                role="status"
+                aria-live="polite"
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                  saveStatus === "saving"
+                    ? "bg-amber-50 text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/60"
+                    : saveStatus === "saved"
+                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/60"
+                      : saveStatus === "error"
+                        ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200/80 dark:bg-rose-950/50 dark:text-rose-300 dark:ring-rose-800/60"
+                        : "bg-stone-100 text-stone-600 dark:bg-[#101613] dark:text-stone-300"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    saveStatus === "saving"
+                      ? "animate-pulse bg-amber-500"
+                      : saveStatus === "saved"
+                        ? "bg-emerald-500"
+                        : saveStatus === "error"
+                          ? "bg-rose-500"
+                          : "bg-emerald-500"
+                  }`}
+                />
+                {saveStatus === "saving"
+                  ? "Saving... (Menyimpan)"
+                  : saveStatus === "saved"
+                    ? `Saved${lastSavedAt ? ` · ${lastSavedAt}` : ""}`
+                    : saveStatus === "error"
+                      ? "Error · Gagal menyimpan"
+                      : "Tersinkron ke Server"}
+              </span>
+            </div>
+            <h1 className="mt-2 text-2xl font-semibold tracking-tight text-stone-900 dark:text-stone-50 sm:text-3xl">
+              Pengaturan
+            </h1>
+            <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
+              Atur tampilan tema, aktifkan modul yang ingin dipakai di navigasi, serta cadangkan atau pulihkan seluruh data jurnalmu dari server dalam format JSON.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleRetryLoad}
+            className="shrink-0 self-start rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs font-medium text-stone-700 transition hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#18211d] dark:text-stone-200 dark:hover:bg-emerald-950/50"
+          >
+            Muat Ulang
+          </button>
         </div>
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-stone-900 dark:text-stone-50 sm:text-3xl">
-          Pengaturan
-        </h1>
-        <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-          Atur tampilan tema, aktifkan modul yang ingin dipakai di navigasi, serta cadangkan atau pulihkan seluruh data jurnalmu dalam format JSON.
-        </p>
       </header>
+
+      {/* Banner Sesi Berakhir */}
+      {sessionExpired ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200"
+        >
+          <span>
+            Sesi login berakhir (401). Silakan masuk kembali untuk menyimpan perubahan atau mengelola backup.
+          </span>
+          <Link
+            href="/login"
+            className="shrink-0 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700"
+          >
+            Masuk ke /login
+          </Link>
+        </div>
+      ) : null}
 
       {/* Notifikasi */}
       {notice ? (
@@ -316,7 +590,7 @@ export function SettingsWorkspace() {
               Tema Tampilan
             </h2>
             <p className="text-xs text-stone-500 dark:text-stone-400">
-              Tersinkron langsung dengan sidebar dan navigasi seluler.
+              Tersimpan di server dan langsung tersinkron ke sidebar serta navigasi seluler.
             </p>
           </div>
           {mounted ? (
@@ -374,7 +648,7 @@ export function SettingsWorkspace() {
               Modul Jurnal Aktif
             </h2>
             <p className="text-xs text-stone-500 dark:text-stone-400">
-              Sembunyikan modul yang belum dipakai agar navigasi tetap fokus. Data modul tidak dihapus saat dinonaktifkan.
+              Sembunyikan modul yang belum dipakai agar navigasi tetap fokus. Data modul di server tidak dihapus saat dinonaktifkan.
             </p>
           </div>
           <span className="rounded-full bg-stone-100 px-2.5 py-1 text-xs font-medium tabular-nums text-stone-700 dark:bg-[#101613] dark:text-stone-300">
@@ -444,20 +718,22 @@ export function SettingsWorkspace() {
           Backup &amp; Pemulihan Data (JSON)
         </h2>
         <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-          Ekspor seluruh data jurnal dari penyimpanan lokal browser ke satu file{" "}
+          Ekspor seluruh data jurnal dari database server ke satu file{" "}
           <code className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-700 dark:bg-[#101613] dark:text-stone-300">
             ExportPayload v1.0
           </code>
-          , atau pulihkan dari file backup sebelumnya.
+          , atau pulihkan dari file backup sebelumnya melalui{" "}
+          <code className="font-mono text-[11px]">/api/settings/import</code>.
         </p>
 
         <div className="mt-4 flex flex-col gap-3 sm:flex-row">
           <button
             type="button"
+            disabled={isExporting || isImporting}
             onClick={handleExportJson}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Export Backup JSON
+            {isExporting ? "Mengekspor JSON..." : "Export Backup JSON"}
           </button>
 
           <input
@@ -469,45 +745,60 @@ export function SettingsWorkspace() {
           />
           <button
             type="button"
+            disabled={isExporting || isImporting}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5 text-sm font-medium text-stone-800 transition hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#18211d] dark:text-stone-100 dark:hover:bg-emerald-950/50"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5 text-sm font-medium text-stone-800 transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-emerald-900/60 dark:bg-[#18211d] dark:text-stone-100 dark:hover:bg-emerald-950/50"
           >
             Import Backup JSON
           </button>
         </div>
 
         <p className="mt-3 text-[11px] text-stone-500 dark:text-stone-400">
-          Import akan memvalidasi struktur file terlebih dahulu dan meminta konfirmasi eksplisit sebelum menimpa data lokal yang ada.
+          Import akan memvalidasi struktur file terlebih dahulu dengan skema{" "}
+          <code className="font-mono">ExportPayload v1.0</code> dan meminta konfirmasi eksplisit sebelum menimpa seluruh data di akunmu pada server.
         </p>
       </section>
 
-      {/* Status Penyimpanan & Demo Mode */}
+      {/* Status Akun & Penyimpanan Server */}
       <section className="rounded-2xl border border-stone-200/90 bg-white p-5 shadow-xs dark:border-emerald-950/60 dark:bg-[#141b18] sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 className="text-base font-semibold tracking-tight text-stone-900 dark:text-stone-50">
-              Status Penyimpanan &amp; Demo Mode
+              Status Akun &amp; Penyimpanan Server
             </h2>
             <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
-              Saat ini seluruh perubahan disimpan secara lokal di{" "}
-              <code className="font-mono">localStorage</code> browser (belum terhubung ke database server aktif). Struktur payload sudah siap dipakai saat Auth &amp; Demo Mode (
-              <code className="font-mono">ALLOW_DEMO_MODE=true</code>) diaktifkan.
+              {userProfile ? (
+                <>
+                  Masuk sebagai{" "}
+                  <strong className="text-stone-900 dark:text-stone-100">
+                    {userProfile.name || userProfile.email}
+                  </strong>{" "}
+                  ({userProfile.email})
+                  {userProfile.isGuest ? " • Mode Demo / Guest" : ""}. Seluruh
+                  perubahan tersimpan langsung ke database server melalui REST API.
+                </>
+              ) : (
+                "Seluruh perubahan pengaturan dan data jurnal tersimpan di database server melalui REST API."
+              )}
             </p>
           </div>
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-stone-100 px-3 py-1 text-xs font-medium text-stone-700 dark:bg-[#101613] dark:text-stone-300">
-            <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true" />
-            Local Storage Aktif
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/60">
+            <span
+              className="h-2 w-2 rounded-full bg-emerald-500"
+              aria-hidden="true"
+            />
+            {userProfile?.isGuest ? "Mode Demo (Server)" : "Database Server Aktif"}
           </span>
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {[
-            { label: "Profesional", count: summary.professional },
-            { label: "5-in-1", count: summary.selfGrowth },
-            { label: "Koding", count: summary.coding },
-            { label: "Habit", count: summary.habits },
-            { label: "Karakter", count: summary.character },
-            { label: "Mindfulness", count: summary.mindfulness },
+            { label: "Profesional", count: summary?.professional ?? null },
+            { label: "5-in-1", count: summary?.selfGrowth ?? null },
+            { label: "Koding", count: summary?.coding ?? null },
+            { label: "Habit", count: summary?.habits ?? null },
+            { label: "Karakter", count: summary?.character ?? null },
+            { label: "Mindfulness", count: summary?.mindfulness ?? null },
           ].map((stat) => (
             <div
               key={stat.label}
@@ -517,7 +808,11 @@ export function SettingsWorkspace() {
                 {stat.label}
               </p>
               <p className="mt-0.5 text-base font-semibold tabular-nums text-stone-900 dark:text-stone-100">
-                {stat.count}
+                {isSummaryLoading
+                  ? "…"
+                  : stat.count !== null
+                    ? stat.count
+                    : "—"}
               </p>
             </div>
           ))}
@@ -525,42 +820,23 @@ export function SettingsWorkspace() {
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 dark:border-emerald-950/50">
           <p className="text-xs text-stone-500 dark:text-stone-400">
-            Total item tersimpan di browser ini:{" "}
+            Total item tersimpan di server:{" "}
             <strong className="tabular-nums text-stone-800 dark:text-stone-200">
-              {summary.total}
+              {isSummaryLoading
+                ? "Memuat..."
+                : summary !== null
+                  ? summary.total
+                  : "—"}
             </strong>
             {today ? ` • ${today}` : ""}
           </p>
 
-          {confirmClearAll ? (
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-rose-600 dark:text-rose-400">
-                Yakin hapus semua data modul?
-              </span>
-              <button
-                type="button"
-                onClick={handleClearAllLocal}
-                className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700"
-              >
-                Ya, Hapus
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmClearAll(false)}
-                className="rounded-lg border border-stone-200 px-2.5 py-1.5 text-xs text-stone-700 dark:border-emerald-900/60 dark:text-stone-300"
-              >
-                Batal
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmClearAll(true)}
-              className="rounded-lg px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-            >
-              Kosongkan Semua Data Modul
-            </button>
-          )}
+          <Link
+            href="/login"
+            className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#18211d] dark:text-stone-200 dark:hover:bg-emerald-950/50"
+          >
+            Halaman Login / Ganti Akun
+          </Link>
         </div>
       </section>
 
@@ -575,7 +851,10 @@ export function SettingsWorkspace() {
           <button
             type="button"
             aria-label="Tutup dialog konfirmasi"
-            onClick={() => setPendingImport(null)}
+            disabled={isImporting}
+            onClick={() => {
+              if (!isImporting) setPendingImport(null);
+            }}
             className="absolute inset-0 bg-black/45 backdrop-blur-[1px]"
           />
           <div className="relative w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 shadow-xl dark:border-emerald-950/70 dark:bg-[#141b18]">
@@ -592,7 +871,7 @@ export function SettingsWorkspace() {
               </span>{" "}
               valid (versi {pendingImport.payload.version}). Melanjutkan akan{" "}
               <strong className="text-rose-600 dark:text-rose-400">
-                menimpa data lokal saat ini
+                menimpa seluruh data di akun server saat ini
               </strong>{" "}
               dengan isi backup berikut:
             </p>
@@ -607,23 +886,25 @@ export function SettingsWorkspace() {
             </ul>
 
             <p className="mt-3 text-[11px] text-stone-500 dark:text-stone-400">
-              Total {pendingImport.summary.total} item akan ditulis ke penyimpanan lokal. Pertimbangkan untuk Export backup terlebih dahulu jika masih ingin menyimpan data saat ini.
+              Total {pendingImport.summary.total} item beserta preferensi tema &amp; modul akan dikirim ke server. Pertimbangkan untuk Export backup terlebih dahulu jika masih ingin menyimpan data saat ini.
             </p>
 
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
+                disabled={isImporting}
                 onClick={() => setPendingImport(null)}
-                className="rounded-xl border border-stone-200 px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:border-emerald-900/60 dark:text-stone-200 dark:hover:bg-emerald-950/50"
+                className="rounded-xl border border-stone-200 px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-emerald-900/60 dark:text-stone-200 dark:hover:bg-emerald-950/50"
               >
                 Batal
               </button>
               <button
                 type="button"
+                disabled={isImporting}
                 onClick={handleConfirmImport}
-                className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700"
+                className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Ya, Timpa &amp; Import
+                {isImporting ? "Mengimpor ke Server..." : "Ya, Timpa & Import"}
               </button>
             </div>
           </div>

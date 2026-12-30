@@ -1,6 +1,7 @@
 'use client'
 
-import { useId, useState } from 'react'
+import { useId } from 'react'
+import Link from 'next/link'
 import {
   CHARACTER_TRAITS,
   type CharacterTrait,
@@ -26,8 +27,6 @@ interface MindfulnessHistoryCardProps {
     value: 'ALL' | 'WITH_INTENTION' | 'COMPLETED_ONLY'
   ) => void
   onSelectDate: (date: DateString) => void
-  onDeleteDate: (date: DateString) => void
-  onLoadSampleData: () => void
 }
 
 const TRAIT_LABEL_MAP = new Map<CharacterTrait, string>(
@@ -46,16 +45,10 @@ export function MindfulnessHistoryCard({
   onTraitFilterChange,
   onScopeFilterChange,
   onSelectDate,
-  onDeleteDate,
-  onLoadSampleData,
 }: MindfulnessHistoryCardProps) {
   const headingId = useId()
   const searchId = useId()
   const scopeId = useId()
-
-  const [confirmDeleteDate, setConfirmDeleteDate] = useState<DateString | null>(
-    null
-  )
 
   const hasActiveFilters =
     searchQuery.trim().length > 0 ||
@@ -202,18 +195,18 @@ export function MindfulnessHistoryCard({
         {allEntries.length === 0 ? (
           <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50/70 p-6 text-center dark:border-zinc-700 dark:bg-zinc-950/50">
             <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
-              Belum ada riwayat mindfulness tersimpan.
+              Belum ada riwayat mindfulness tersimpan di server.
             </p>
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              Isi Morning Intention atau checklist nilai karakter di atas, atau muat contoh data 7 hari untuk langsung mencoba fitur streak, salin aksi, dan pencarian riwayat.
+              Isi Morning Intention atau checklist nilai karakter di atas, atau coba data contoh 30 hari melalui{' '}
+              <Link
+                href="/login"
+                className="font-medium text-emerald-700 underline hover:text-emerald-800 dark:text-emerald-400"
+              >
+                Mode Demo di halaman Login
+              </Link>
+              .
             </p>
-            <button
-              type="button"
-              onClick={onLoadSampleData}
-              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-            >
-              Muat Contoh Data 7 Hari
-            </button>
           </div>
         ) : filteredEntries.length === 0 ? (
           <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50/70 p-6 text-center dark:border-zinc-700 dark:bg-zinc-950/50">
@@ -241,7 +234,6 @@ export function MindfulnessHistoryCard({
           filteredEntries.map((entry) => {
             const isSelected = entry.date === selectedDate
             const isTodayEntry = entry.date === today
-            const isConfirmingDelete = confirmDeleteDate === entry.date
             const visibleLogs =
               traitFilter === 'ALL'
                 ? entry.logs
@@ -284,36 +276,6 @@ export function MindfulnessHistoryCard({
                         className="rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200 transition hover:bg-emerald-50 dark:bg-zinc-900 dark:text-emerald-400 dark:ring-emerald-800/70 dark:hover:bg-emerald-950/50"
                       >
                         Buka {formatDateShort(entry.date)}
-                      </button>
-                    )}
-
-                    {isConfirmingDelete ? (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDeleteDate(entry.date)
-                            setConfirmDeleteDate(null)
-                          }}
-                          className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700"
-                        >
-                          Yakin hapus?
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteDate(null)}
-                          className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs text-zinc-600 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                        >
-                          Batal
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteDate(entry.date)}
-                        className="rounded-lg px-2 py-1 text-xs text-zinc-500 transition hover:bg-rose-50 hover:text-rose-700 dark:text-zinc-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
-                      >
-                        Hapus
                       </button>
                     )}
                   </div>

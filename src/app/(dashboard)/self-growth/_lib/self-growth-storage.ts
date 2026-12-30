@@ -1,4 +1,6 @@
 import {
+  type ApiErrorResponse,
+  type ApiResponse,
   type DateString,
   type PeriodKey,
   type PeriodicReflection,
@@ -6,19 +8,18 @@ import {
   type SelfGrowthDailyLog,
   type SelfGrowthFocusItem,
 } from '@/types'
-import {
-  addDays,
-  getISOWeekKey,
-  getLastNDates,
-  getMonthKey,
-} from '@/lib/dates'
+import { addDays, getISOWeekKey, getMonthKey } from '@/lib/dates'
 
-export const SELF_GROWTH_STORAGE_KEY = 'selaras:self-growth:v1'
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
 
-export interface SelfGrowthLocalStore {
-  dailyLogs: SelfGrowthDailyLog[]
-  periodicReflections: PeriodicReflection[]
-}
+export type ApiResult<T> =
+  | { ok: true; data: T; message?: string }
+  | {
+      ok: false
+      unauthorized: boolean
+      message: string
+      details?: Partial<Record<string, string[]>>
+    }
 
 export interface DailyDraftInput {
   morningPages: string
@@ -175,18 +176,12 @@ export function formatWeekRangeLabel(weekKey: PeriodKey): string {
   return `${formatDateShort(range.start)} – ${formatDateShort(range.end)}`
 }
 
-export function createClientId(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}-${crypto.randomUUID()}`
-  }
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-}
-
-export function createEmptyStore(): SelfGrowthLocalStore {
-  return {
-    dailyLogs: [],
-    periodicReflections: [],
-  }
+export function formatTimeShort(date: Date): string {
+  return date.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
 }
 
 export function createDefaultFocusItems(
@@ -249,133 +244,25 @@ export function createEmptyPeriodicDraft(): PeriodicDraftInput {
   }
 }
 
-function isFocusItemRecord(item: unknown): item is SelfGrowthFocusItem {
-  if (!item || typeof item !== 'object') return false
-  const record = item as Record<string, unknown>
-  return (
-    typeof record.id === 'string' &&
-    typeof record.order === 'number' &&
-    Number.isInteger(record.order) &&
-    record.order >= 1 &&
-    record.order <= 3 &&
-    typeof record.text === 'string' &&
-    typeof record.isDone === 'boolean'
-  )
-}
-
-function isDailyLogRecord(item: unknown): item is SelfGrowthDailyLog {
-  if (!item || typeof item !== 'object') return false
-  const record = item as Record<string, unknown>
-  return (
-    typeof record.id === 'string' &&
-    typeof record.date === 'string' &&
-    isValidDateString(record.date) &&
-    typeof record.morningPages === 'string' &&
-    typeof record.futureSelfVisualization === 'string' &&
-    Array.isArray(record.focusItems) &&
-    record.focusItems.every(isFocusItemRecord) &&
-    typeof record.emotionReflection === 'string' &&
-    typeof record.gratitudeClosing === 'string' &&
-    typeof record.createdAt === 'string' &&
-    typeof record.updatedAt === 'string'
-  )
-}
-
-function isPeriodicReflectionRecord(item: unknown): item is PeriodicReflection {
-  if (!item || typeof item !== 'object') return false
-  const record = item as Record<string, unknown>
-  const validType =
-    record.periodType === 'WEEKLY' || record.periodType === 'MONTHLY'
-  if (!validType || typeof record.periodKey !== 'string') return false
-
-  const validKey =
-    record.periodType === 'WEEKLY'
-      ? isValidWeekKey(record.periodKey)
-      : isValidMonthKey(record.periodKey)
-
-  return (
-    validKey &&
-    typeof record.id === 'string' &&
-    typeof record.growthSummary === 'string' &&
-    typeof record.emotionalLessons === 'string' &&
-    typeof record.skillProgress === 'string' &&
-    typeof record.nextPeriodTarget === 'string' &&
-    typeof record.createdAt === 'string' &&
-    typeof record.updatedAt === 'string'
-  )
-}
-
-function dedupeByKey<T extends { updatedAt: string }>(
-  items: T[],
-  getKey: (item: T) => string
-): T[] {
-  const map = new Map<string, T>()
-  for (const item of items) {
-    const key = getKey(item)
-    const prev = map.get(key)
-    if (!prev || item.updatedAt.localeCompare(prev.updatedAt) >= 0) {
-      map.set(key, item)
-    }
-  }
-  return Array.from(map.values())
-}
-
-export function readSelfGrowthStore(): SelfGrowthLocalStore {
-  if (typeof window === 'undefined') return createEmptyStore()
-  try {
-    const raw = window.localStorage.getItem(SELF_GROWTH_STORAGE_KEY)
-    if (!raw) return createEmptyStore()
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return createEmptyStore()
-    const obj = parsed as Record<string, unknown>
-    const dailyLogs = Array.isArray(obj.dailyLogs)
-      ? dedupeByKey(
-          obj.dailyLogs.filter(isDailyLogRecord).map((log) => ({
-            ...log,
-            focusItems: normalizeFocusItems(log.focusItems, log.id),
-          })),
-          (log) => log.date
-        )
-      : []
-    const periodicReflections = Array.isArray(obj.periodicReflections)
-      ? dedupeByKey(
-          obj.periodicReflections.filter(isPeriodicReflectionRecord),
-          (r) => `${r.periodType}|${r.periodKey}`
-        )
-      : []
-    return { dailyLogs, periodicReflections }
-  } catch {
-    return createEmptyStore()
+export function dailyLogToDraft(log: SelfGrowthDailyLog): DailyDraftInput {
+  return {
+    morningPages: log.morningPages,
+    futureSelfVisualization: log.futureSelfVisualization,
+    focusItems: normalizeFocusItems(log.focusItems, log.id),
+    emotionReflection: log.emotionReflection,
+    gratitudeClosing: log.gratitudeClosing,
   }
 }
 
-export function writeSelfGrowthStore(store: SelfGrowthLocalStore): boolean {
-  if (typeof window === 'undefined') return false
-  try {
-    window.localStorage.setItem(SELF_GROWTH_STORAGE_KEY, JSON.stringify(store))
-    return true
-  } catch {
-    return false
+export function periodicReflectionToDraft(
+  reflection: PeriodicReflection
+): PeriodicDraftInput {
+  return {
+    growthSummary: reflection.growthSummary,
+    emotionalLessons: reflection.emotionalLessons,
+    skillProgress: reflection.skillProgress,
+    nextPeriodTarget: reflection.nextPeriodTarget,
   }
-}
-
-export function getDailyLogByDate(
-  store: SelfGrowthLocalStore,
-  date: DateString
-): SelfGrowthDailyLog | null {
-  return store.dailyLogs.find((log) => log.date === date) ?? null
-}
-
-export function getPeriodicReflection(
-  store: SelfGrowthLocalStore,
-  periodType: ReflectionPeriodType,
-  periodKey: PeriodKey
-): PeriodicReflection | null {
-  return (
-    store.periodicReflections.find(
-      (r) => r.periodType === periodType && r.periodKey === periodKey
-    ) ?? null
-  )
 }
 
 export function hasDailyContent(input: DailyDraftInput): boolean {
@@ -415,135 +302,6 @@ export function countWords(text: string): number {
   return trimmed.split(/\s+/).length
 }
 
-export function upsertDailyLogInStore(
-  store: SelfGrowthLocalStore,
-  date: DateString,
-  input: DailyDraftInput,
-  nowIso: string
-): SelfGrowthLocalStore {
-  const existing = getDailyLogByDate(store, date)
-
-  if (!hasDailyContent(input)) {
-    if (!existing) return store
-    return {
-      ...store,
-      dailyLogs: store.dailyLogs.filter((log) => log.date !== date),
-    }
-  }
-
-  const baseId = existing?.id ?? createClientId('sg-day')
-  const normalizedItems = normalizeFocusItems(input.focusItems, `${baseId}-f`).map(
-    (item) => ({
-      ...item,
-      id: item.id.startsWith('draft-') ? `${baseId}-f-${item.order}` : item.id,
-    })
-  )
-
-  const nextLog: SelfGrowthDailyLog = existing
-    ? {
-        ...existing,
-        morningPages: input.morningPages,
-        futureSelfVisualization: input.futureSelfVisualization,
-        focusItems: normalizedItems,
-        emotionReflection: input.emotionReflection,
-        gratitudeClosing: input.gratitudeClosing,
-        updatedAt: nowIso,
-      }
-    : {
-        id: baseId,
-        date,
-        morningPages: input.morningPages,
-        futureSelfVisualization: input.futureSelfVisualization,
-        focusItems: normalizedItems,
-        emotionReflection: input.emotionReflection,
-        gratitudeClosing: input.gratitudeClosing,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      }
-
-  const remaining = store.dailyLogs.filter((log) => log.date !== date)
-  return {
-    ...store,
-    dailyLogs: [...remaining, nextLog].sort((a, b) =>
-      b.date.localeCompare(a.date)
-    ),
-  }
-}
-
-export function deleteDailyLogFromStore(
-  store: SelfGrowthLocalStore,
-  date: DateString
-): SelfGrowthLocalStore {
-  return {
-    ...store,
-    dailyLogs: store.dailyLogs.filter((log) => log.date !== date),
-  }
-}
-
-export function upsertPeriodicReflectionInStore(
-  store: SelfGrowthLocalStore,
-  periodType: ReflectionPeriodType,
-  periodKey: PeriodKey,
-  input: PeriodicDraftInput,
-  nowIso: string
-): SelfGrowthLocalStore {
-  const existing = getPeriodicReflection(store, periodType, periodKey)
-
-  if (!hasPeriodicContent(input)) {
-    if (!existing) return store
-    return {
-      ...store,
-      periodicReflections: store.periodicReflections.filter(
-        (r) => !(r.periodType === periodType && r.periodKey === periodKey)
-      ),
-    }
-  }
-
-  const nextReflection: PeriodicReflection = existing
-    ? {
-        ...existing,
-        growthSummary: input.growthSummary,
-        emotionalLessons: input.emotionalLessons,
-        skillProgress: input.skillProgress,
-        nextPeriodTarget: input.nextPeriodTarget,
-        updatedAt: nowIso,
-      }
-    : {
-        id: createClientId('sg-per'),
-        periodType,
-        periodKey,
-        growthSummary: input.growthSummary,
-        emotionalLessons: input.emotionalLessons,
-        skillProgress: input.skillProgress,
-        nextPeriodTarget: input.nextPeriodTarget,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      }
-
-  const remaining = store.periodicReflections.filter(
-    (r) => !(r.periodType === periodType && r.periodKey === periodKey)
-  )
-  return {
-    ...store,
-    periodicReflections: [...remaining, nextReflection].sort((a, b) =>
-      b.periodKey.localeCompare(a.periodKey)
-    ),
-  }
-}
-
-export function deletePeriodicReflectionFromStore(
-  store: SelfGrowthLocalStore,
-  periodType: ReflectionPeriodType,
-  periodKey: PeriodKey
-): SelfGrowthLocalStore {
-  return {
-    ...store,
-    periodicReflections: store.periodicReflections.filter(
-      (r) => !(r.periodType === periodType && r.periodKey === periodKey)
-    ),
-  }
-}
-
 export function computePeriodDailyStats(
   dailyLogs: SelfGrowthDailyLog[],
   periodType: ReflectionPeriodType,
@@ -554,6 +312,7 @@ export function computePeriodDailyStats(
   let focusTotal = 0
 
   for (const log of dailyLogs) {
+    if (!hasDailyContent(dailyLogToDraft(log))) continue
     const matches =
       periodType === 'WEEKLY'
         ? getISOWeekKey(log.date) === periodKey
@@ -572,118 +331,182 @@ export function computePeriodDailyStats(
   return { daysLogged, focusCompleted, focusTotal }
 }
 
-export function buildSampleSelfGrowthStore(
-  today: DateString,
-  nowIso: string
-): SelfGrowthLocalStore {
-  const dates = getLastNDates(7, today)
-  const focusTemplates = [
-    'Selesaikan 1 modul prioritas dengan blok fokus 60 menit',
-    'Review progres catatan harian & beri umpan balik jujur',
-    'Jalan sore 15 menit tanpa gawai untuk menenangkan pikiran',
-  ]
+// -----------------------------------------------------------------------------
+// REST API Client (/api/self-growth/daily & /api/self-growth/reflections)
+// -----------------------------------------------------------------------------
 
-  const dailyLogs: SelfGrowthDailyLog[] = dates.map((date, idx) => {
-    const isToday = idx === dates.length - 1
-    const id = `demo-sg-${date}`
-    return {
-      id,
-      date,
-      morningPages:
-        idx % 2 === 0
-          ? 'Bangun dengan pikiran lebih jernih. Fokus menyelesaikan prioritas utama satu per satu tanpa terburu-buru.'
-          : 'Mencatat hal-hal yang sempat mengganjal semalam agar kepala lebih ringan sebelum mulai bekerja.',
-      futureSelfVisualization:
-        'Diriku 6 bulan lagi lebih tenang menghadapi tenggat waktu, konsisten mencatat progres, dan berani menjaga batasan energi.',
-      focusItems: [1, 2, 3].map((order) => ({
-        id: `${id}-f-${order}`,
-        order,
-        text: focusTemplates[order - 1],
-        isDone: isToday ? order <= 2 : (idx + order) % 4 !== 0,
-      })),
-      emotionReflection:
-        idx % 2 === 0
-          ? 'Sempat cemas soal beban tugas, tapi mereda setelah tugas dipecah menjadi langkah kecil yang realistis.'
-          : 'Merasa cukup stabil meski agak lelah di sore hari; butuh jeda singkat sebelum lanjut aktivitas malam.',
-      gratitudeClosing:
-        'Bersyukur atas komunikasi tim yang terbuka, waktu istirahat yang cukup, dan progres kecil hari ini.',
-      createdAt: nowIso,
-      updatedAt: nowIso,
+function formatApiErrorMessage(error: ApiErrorResponse['error']): string {
+  if (error.details) {
+    for (const messages of Object.values(error.details)) {
+      if (messages && messages.length > 0 && messages[0]) {
+        return messages[0]
+      }
     }
-  })
+  }
+  return error.message || 'Terjadi kesalahan pada server.'
+}
 
-  const currentWeek = getISOWeekKey(today)
-  const prevWeek = getISOWeekKey(addDays(today, -7))
-  const currentMonth = getMonthKey(today)
-  const prevMonth = shiftMonthKey(currentMonth, -1)
+async function requestJson<T>(
+  input: string,
+  init?: RequestInit
+): Promise<ApiResult<T>> {
+  try {
+    const response = await fetch(input, {
+      cache: 'no-store',
+      ...init,
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+    })
 
-  const periodicReflections: PeriodicReflection[] = [
-    {
-      id: `demo-sg-w-${currentWeek}`,
-      periodType: 'WEEKLY',
-      periodKey: currentWeek,
-      growthSummary:
-        'Mulai konsisten menuliskan Morning Pages dan memecah target besar menjadi 3 fokus harian.',
-      emotionalLessons:
-        'Saat rasa cemas muncul di pagi hari, menuliskannya selama 5 menit membuat keputusan jauh lebih jernih.',
-      skillProgress:
-        'Lebih disiplin menjaga blok fokus 60 menit dan rutin meninjau progres akhir hari.',
-      nextPeriodTarget:
-        'Menjaga kebiasaan menulis refleksi 5-in-1 minimal 5 hari dalam minggu depan.',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    },
-    {
-      id: `demo-sg-w-${prevWeek}`,
-      periodType: 'WEEKLY',
-      periodKey: prevWeek,
-      growthSummary:
-        'Berhasil menyusun ulang rutinitas pagi sehingga tidak langsung membuka media sosial saat bangun.',
-      emotionalLessons:
-        'Menyadari bahwa kelelahan sering berasal dari terlalu banyak berpindah tugas sekaligus.',
-      skillProgress:
-        'Semakin terbiasa menyusun 3 prioritas realistis setiap pagi.',
-      nextPeriodTarget:
-        'Memperdalam refleksi emosi di sore hari sebelum menutup aktivitas.',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    },
-    {
-      id: `demo-sg-m-${currentMonth}`,
-      periodType: 'MONTHLY',
-      periodKey: currentMonth,
-      growthSummary:
-        'Dari pikiran yang mudah terpencar menjadi alur harian yang lebih tenang dan terukur.',
-      emotionalLessons:
-        'Konsistensi kecil setiap hari jauh lebih berdampak daripada mengejar kesempurnaan sesekali.',
-      skillProgress:
-        'Meningkat dalam manajemen fokus, regulasi emosi, dan evaluasi diri berkala.',
-      nextPeriodTarget:
-        'Mempertahankan ritual penutup hari dan meninjau target bulanan setiap akhir pekan.',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    },
-    {
-      id: `demo-sg-m-${prevMonth}`,
-      periodType: 'MONTHLY',
-      periodKey: prevMonth,
-      growthSummary:
-        'Mulai membangun fondasi refleksi harian meski masih ada beberapa hari yang terlewat.',
-      emotionalLessons:
-        'Tidak perlu menyalahkan diri saat terlewat satu hari; cukup lanjutkan lagi esok paginya.',
-      skillProgress:
-        'Belajar mengenali pola pemicu stres dan kapan perlu mengambil jeda.',
-      nextPeriodTarget:
-        'Menjadikan 3 fokus utama sebagai kompas harian sebelum mengecek pesan masuk.',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    },
-  ]
+    let parsed: ApiResponse<T> | null = null
+    try {
+      parsed = (await response.json()) as ApiResponse<T>
+    } catch {
+      parsed = null
+    }
 
+    if (
+      response.status === 401 ||
+      (parsed && !parsed.success && parsed.error.code === 'UNAUTHORIZED')
+    ) {
+      return {
+        ok: false,
+        unauthorized: true,
+        message:
+          parsed && !parsed.success
+            ? parsed.error.message
+            : 'Sesi belum aktif. Silakan masuk terlebih dahulu.',
+      }
+    }
+
+    if (!parsed) {
+      return {
+        ok: false,
+        unauthorized: false,
+        message: `Respons server tidak valid (HTTP ${response.status}).`,
+      }
+    }
+
+    if (!response.ok || !parsed.success) {
+      const errObj = !parsed.success
+        ? parsed.error
+        : { code: 'INTERNAL_ERROR' as const, message: `Permintaan gagal (HTTP ${response.status}).` }
+      return {
+        ok: false,
+        unauthorized: false,
+        message: formatApiErrorMessage(errObj),
+        details: errObj.details,
+      }
+    }
+
+    return {
+      ok: true,
+      data: parsed.data,
+      message: parsed.message,
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        unauthorized: false,
+        message: 'Permintaan dibatalkan.',
+      }
+    }
+    return {
+      ok: false,
+      unauthorized: false,
+      message: 'Gagal terhubung ke server. Periksa koneksi internetmu.',
+    }
+  }
+}
+
+export async function fetchSelfGrowthDailyLogs(
+  signal?: AbortSignal
+): Promise<ApiResult<SelfGrowthDailyLog[]>> {
+  const result = await requestJson<SelfGrowthDailyLog[]>(
+    '/api/self-growth/daily',
+    { method: 'GET', signal }
+  )
+  if (!result.ok) return result
   return {
-    dailyLogs: dailyLogs.sort((a, b) => b.date.localeCompare(a.date)),
-    periodicReflections: periodicReflections.sort((a, b) =>
+    ...result,
+    data: result.data
+      .map((log) => ({
+        ...log,
+        focusItems: normalizeFocusItems(log.focusItems, log.id),
+      }))
+      .sort((a, b) => b.date.localeCompare(a.date)),
+  }
+}
+
+export async function saveSelfGrowthDailyLog(
+  date: DateString,
+  input: DailyDraftInput
+): Promise<ApiResult<SelfGrowthDailyLog>> {
+  const normalizedFocus = normalizeFocusItems(input.focusItems, `focus-${date}`).map(
+    (item) => ({
+      order: item.order,
+      text: item.text,
+      isDone: item.isDone,
+    })
+  )
+
+  const result = await requestJson<SelfGrowthDailyLog>(
+    '/api/self-growth/daily',
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        date,
+        morningPages: input.morningPages,
+        futureSelfVisualization: input.futureSelfVisualization,
+        emotionReflection: input.emotionReflection,
+        gratitudeClosing: input.gratitudeClosing,
+        focusItems: normalizedFocus,
+      }),
+    }
+  )
+  if (!result.ok) return result
+  return {
+    ...result,
+    data: {
+      ...result.data,
+      focusItems: normalizeFocusItems(result.data.focusItems, result.data.id),
+    },
+  }
+}
+
+export async function fetchPeriodicReflections(
+  signal?: AbortSignal
+): Promise<ApiResult<PeriodicReflection[]>> {
+  const result = await requestJson<PeriodicReflection[]>(
+    '/api/self-growth/reflections',
+    { method: 'GET', signal }
+  )
+  if (!result.ok) return result
+  return {
+    ...result,
+    data: [...result.data].sort((a, b) =>
       b.periodKey.localeCompare(a.periodKey)
     ),
   }
+}
+
+export async function savePeriodicReflection(
+  periodType: ReflectionPeriodType,
+  periodKey: PeriodKey,
+  input: PeriodicDraftInput
+): Promise<ApiResult<PeriodicReflection>> {
+  return requestJson<PeriodicReflection>('/api/self-growth/reflections', {
+    method: 'PUT',
+    body: JSON.stringify({
+      periodType,
+      periodKey,
+      growthSummary: input.growthSummary,
+      emotionalLessons: input.emotionalLessons,
+      skillProgress: input.skillProgress,
+      nextPeriodTarget: input.nextPeriodTarget,
+    }),
+  })
 }

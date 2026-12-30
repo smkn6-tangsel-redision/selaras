@@ -1,6 +1,7 @@
 "use client";
 
-import React, { startTransition, useEffect, useId, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useState } from "react";
+import Link from "next/link";
 import { RadarChart } from "@/components/charts/RadarChart";
 import { getTodayDateString } from "@/lib/dates";
 import {
@@ -13,17 +14,17 @@ import {
 import {
   DEFAULT_CHARACTER_SCORES,
   clampScore,
-  createSnapshotId,
+  createCharacterSnapshot,
+  deleteCharacterSnapshot,
+  fetchCharacterSnapshots,
   formatDateShort,
   formatDelta,
+  formatTimeShort,
   getAverageScore,
   getTopTrait,
   isValidDateString,
-  readCharacterDraftScores,
-  readCharacterSnapshots,
   sortSnapshotsNewestFirst,
-  writeCharacterDraftScores,
-  writeCharacterSnapshots,
+  type SaveStatus,
 } from "../_lib/character-storage";
 
 interface FeedbackNotice {
@@ -49,7 +50,17 @@ export function CharacterWorkspace() {
   const noteInputId = useId();
   const compareSelectId = useId();
 
-  const [isReady, setIsReady] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [unauthorized, setUnauthorized] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
   const [today, setToday] = useState<DateString>("");
   const [scores, setScores] = useState<CharacterScoreMap>(() => ({
     ...DEFAULT_CHARACTER_SCORES,
@@ -64,27 +75,52 @@ export function CharacterWorkspace() {
   const [notice, setNotice] = useState<FeedbackNotice | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     const todayStr = getTodayDateString();
-    const loadedSnapshots = readCharacterSnapshots();
-    const loadedDraft = readCharacterDraftScores();
 
-    startTransition(() => {
+    async function loadSnapshots() {
+      const res = await fetchCharacterSnapshots(controller.signal);
+      if (controller.signal.aborted) return;
+
       setToday(todayStr);
-      setSnapshotDate(todayStr);
-      setSnapshots(loadedSnapshots.snapshots);
-      setScores(loadedDraft);
-      if (loadedSnapshots.snapshots.length > 0) {
-        setCompareId(loadedSnapshots.snapshots[0].id);
+      setSnapshotDate((prev) =>
+        prev && isValidDateString(prev) ? prev : todayStr
+      );
+
+      if (!res.ok) {
+        if (res.unauthorized) {
+          setUnauthorized(true);
+          setLoadError(null);
+        } else {
+          setUnauthorized(false);
+          setLoadError(res.message);
+        }
+        setIsLoading(false);
+        return;
       }
-      if (loadedSnapshots.corrupt) {
-        setNotice({
-          tone: "info",
-          text: "Sebagian data snapshot lokal sebelumnya tidak terbaca dan telah diabaikan.",
-        });
+
+      const loaded = res.data;
+      setUnauthorized(false);
+      setSessionExpired(false);
+      setLoadError(null);
+      setSnapshots(loaded);
+      if (loaded.length > 0) {
+        setScores({ ...loaded[0].scores });
+        setCompareId(loaded[1]?.id ?? loaded[0].id);
+      } else {
+        setScores({ ...DEFAULT_CHARACTER_SCORES });
+        setCompareId("");
       }
-      setIsReady(true);
-    });
-  }, []);
+      setSaveStatus("idle");
+      setIsLoading(false);
+    }
+
+    void loadSnapshots();
+
+    return () => {
+      controller.abort();
+    };
+  }, [reloadNonce]);
 
   const compareSnapshot = useMemo(
     () => snapshots.find((s) => s.id === compareId) ?? null,
@@ -98,30 +134,27 @@ export function CharacterWorkspace() {
     [compareSnapshot]
   );
 
+  function handleRetryLoad() {
+    setIsLoading(true);
+    setLoadError(null);
+    setUnauthorized(false);
+    setReloadNonce((n) => n + 1);
+  }
+
   function handleScoreChange(trait: CharacterTrait, rawScore: number) {
     const nextScore = clampScore(rawScore);
-    setScores((prev) => {
-      const next: CharacterScoreMap = { ...prev, [trait]: nextScore };
-      writeCharacterDraftScores(next);
-      return next;
-    });
+    setScores((prev) => ({ ...prev, [trait]: nextScore }));
   }
 
   function handleResetSliders() {
-    const neutral = { ...DEFAULT_CHARACTER_SCORES };
-    setScores(neutral);
-    const saved = writeCharacterDraftScores(neutral);
-    setNotice(
-      saved
-        ? { tone: "info", text: "Semua slider dikembalikan ke nilai netral (5/10)." }
-        : {
-            tone: "error",
-            text: "Slider direset di layar, tetapi gagal menyimpan draf ke localStorage.",
-          }
-    );
+    setScores({ ...DEFAULT_CHARACTER_SCORES });
+    setNotice({
+      tone: "info",
+      text: "Semua slider dikembalikan ke nilai netral (5/10).",
+    });
   }
 
-  function handleSaveSnapshot(e: React.FormEvent<HTMLFormElement>) {
+  async function handleSaveSnapshot(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const trimmedLabel = label.trim();
     if (!trimmedLabel) {
@@ -139,71 +172,94 @@ export function CharacterWorkspace() {
       return;
     }
 
-    const newSnapshot: CharacterSnapshot = {
-      id: createSnapshotId(),
-      label: trimmedLabel.slice(0, 100),
-      date: snapshotDate,
-      note: note.trim().slice(0, 500) || null,
-      scores: { ...scores },
-      createdAt: new Date().toISOString(),
-    };
+    setIsSubmitting(true);
+    setSaveStatus("saving");
+    setNotice(null);
 
-    const nextSnapshots = sortSnapshotsNewestFirst([newSnapshot, ...snapshots]);
-    const saved = writeCharacterSnapshots(nextSnapshots);
-    if (!saved) {
+    const res = await createCharacterSnapshot({
+      label: trimmedLabel.slice(0, 120),
+      date: snapshotDate,
+      note: note.trim().slice(0, 2000) || null,
+      scores: { ...scores },
+    });
+
+    setIsSubmitting(false);
+
+    if (!res.ok) {
+      setSaveStatus("error");
+      if (res.unauthorized) {
+        setSessionExpired(true);
+      }
       setNotice({
         tone: "error",
-        text: "Gagal menyimpan snapshot ke penyimpanan lokal browser (periksa kuota atau mode privat).",
+        text: res.message,
       });
       return;
     }
 
+    const created = res.data;
+    const nextSnapshots = sortSnapshotsNewestFirst([created, ...snapshots]);
     setSnapshots(nextSnapshots);
-    setCompareId(newSnapshot.id);
+    setCompareId(created.id);
     setLabel("");
     setNote("");
+    setSaveStatus("saved");
+    setLastSavedAt(formatTimeShort(new Date()));
     setNotice({
       tone: "success",
-      text: `Snapshot "${newSnapshot.label}" (${formatDateShort(newSnapshot.date)}) berhasil disimpan.`,
+      text:
+        res.message ??
+        `Snapshot "${created.label}" (${formatDateShort(created.date)}) berhasil disimpan.`,
     });
   }
 
-  function handleDeleteSnapshot(id: string) {
+  async function handleDeleteSnapshot(id: string) {
     const target = snapshots.find((s) => s.id === id);
-    const nextSnapshots = snapshots.filter((s) => s.id !== id);
-    const saved = writeCharacterSnapshots(nextSnapshots);
-    if (!saved) {
+    setDeletingId(id);
+    setSaveStatus("saving");
+    setNotice(null);
+
+    const res = await deleteCharacterSnapshot(id);
+
+    setDeletingId(null);
+
+    if (!res.ok) {
+      setSaveStatus("error");
+      if (res.unauthorized) {
+        setSessionExpired(true);
+      }
       setNotice({
         tone: "error",
-        text: "Gagal menghapus snapshot dari penyimpanan lokal browser.",
+        text: res.message,
       });
       return;
     }
 
+    const nextSnapshots = snapshots.filter((s) => s.id !== id);
     setSnapshots(nextSnapshots);
     setConfirmDeleteId(null);
     if (compareId === id) {
       setCompareId(nextSnapshots[0]?.id ?? "");
     }
+    setSaveStatus("saved");
+    setLastSavedAt(formatTimeShort(new Date()));
     setNotice({
       tone: "info",
       text: target
-        ? `Snapshot "${target.label}" telah dihapus.`
-        : "Snapshot telah dihapus.",
+        ? `Snapshot "${target.label}" telah dihapus dari server.`
+        : (res.message ?? "Snapshot telah dihapus."),
     });
   }
 
   function handleLoadIntoSliders(snapshot: CharacterSnapshot) {
-    const next = { ...snapshot.scores };
-    setScores(next);
-    writeCharacterDraftScores(next);
+    setScores({ ...snapshot.scores });
     setNotice({
       tone: "info",
       text: `Nilai dari "${snapshot.label}" dimuat ke slider saat ini.`,
     });
   }
 
-  if (!isReady) {
+  if (isLoading) {
     return (
       <div className="space-y-6">
         <div className="h-36 animate-pulse rounded-2xl border border-stone-200 bg-white dark:border-emerald-950/60 dark:bg-[#141b18]" />
@@ -213,6 +269,60 @@ export function CharacterWorkspace() {
         </div>
         <div className="h-64 animate-pulse rounded-2xl border border-stone-200 bg-white dark:border-emerald-950/60 dark:bg-[#141b18]" />
       </div>
+    );
+  }
+
+  if (unauthorized) {
+    return (
+      <section className="rounded-2xl border border-stone-200/90 bg-white p-6 text-center shadow-xs dark:border-emerald-950/60 dark:bg-[#141b18] sm:p-8">
+        <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/60">
+          Autentikasi Diperlukan (401)
+        </span>
+        <h1 className="mt-3 text-xl font-semibold text-stone-900 dark:text-stone-50">
+          Masuk untuk Membuka Evaluasi &amp; Radar Karakter
+        </h1>
+        <p className="mx-auto mt-2 max-w-md text-sm text-stone-600 dark:text-stone-400">
+          Snapshot evaluasi karaktermu tersimpan di server. Silakan masuk atau aktifkan Mode Demo untuk melihat dan menyimpan perkembanganmu.
+        </p>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+          <Link
+            href="/login"
+            className="inline-flex items-center rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-700"
+          >
+            Masuk / Mode Demo
+          </Link>
+          <button
+            type="button"
+            onClick={handleRetryLoad}
+            className="inline-flex items-center rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5 text-sm font-medium text-stone-700 transition hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#18211d] dark:text-stone-200 dark:hover:bg-emerald-950/50"
+          >
+            Coba Muat Ulang
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <section
+        role="alert"
+        className="rounded-2xl border border-rose-200 bg-rose-50/70 p-6 text-center shadow-xs dark:border-rose-900/60 dark:bg-rose-950/30 sm:p-8"
+      >
+        <h1 className="text-lg font-semibold text-rose-900 dark:text-rose-200">
+          Gagal Memuat Snapshot Karakter
+        </h1>
+        <p className="mt-2 text-sm text-rose-700 dark:text-rose-300">
+          {loadError}
+        </p>
+        <button
+          type="button"
+          onClick={handleRetryLoad}
+          className="mt-4 inline-flex items-center rounded-xl bg-rose-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-rose-700"
+        >
+          Muat Ulang
+        </button>
+      </section>
     );
   }
 
@@ -226,25 +336,64 @@ export function CharacterWorkspace() {
               <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/60">
                 Modul Evaluasi Karakter
               </span>
-              <span className="text-xs text-stone-500 dark:text-stone-400">
-                Mode Penyimpanan Lokal
+              <span
+                role="status"
+                aria-live="polite"
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                  saveStatus === "saving"
+                    ? "bg-amber-50 text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/60"
+                    : saveStatus === "saved"
+                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/60"
+                      : saveStatus === "error"
+                        ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200/80 dark:bg-rose-950/50 dark:text-rose-300 dark:ring-rose-800/60"
+                        : "bg-stone-100 text-stone-600 dark:bg-[#101613] dark:text-stone-300"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    saveStatus === "saving"
+                      ? "animate-pulse bg-amber-500"
+                      : saveStatus === "saved"
+                        ? "bg-emerald-500"
+                        : saveStatus === "error"
+                          ? "bg-rose-500"
+                          : "bg-emerald-500"
+                  }`}
+                />
+                {saveStatus === "saving"
+                  ? "Saving... (Menyimpan)"
+                  : saveStatus === "saved"
+                    ? `Saved${lastSavedAt ? ` · ${lastSavedAt}` : ""}`
+                    : saveStatus === "error"
+                      ? "Error · Gagal menyimpan"
+                      : "Tersinkron ke Server"}
               </span>
             </div>
             <h1 className="mt-2 text-2xl font-semibold tracking-tight text-stone-900 dark:text-stone-50 sm:text-3xl">
               Evaluasi &amp; Radar Karakter
             </h1>
             <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-              Nilai 9 karakter universal pada skala 1–10, simpan snapshot berkala, dan bandingkan perkembangannya secara visual.
+              Nilai 9 karakter universal pada skala 1–10, simpan snapshot berkala ke server, dan bandingkan perkembangannya secara visual.
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleResetSliders}
-            className="shrink-0 self-start rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs font-medium text-stone-700 transition hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#18211d] dark:text-stone-200 dark:hover:bg-emerald-950/50"
-          >
-            Reset Slider ke 5
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2 self-start">
+            <button
+              type="button"
+              onClick={handleRetryLoad}
+              className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs font-medium text-stone-700 transition hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#18211d] dark:text-stone-200 dark:hover:bg-emerald-950/50"
+            >
+              Muat Ulang
+            </button>
+            <button
+              type="button"
+              onClick={handleResetSliders}
+              className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs font-medium text-stone-700 transition hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#18211d] dark:text-stone-200 dark:hover:bg-emerald-950/50"
+            >
+              Reset Slider ke 5
+            </button>
+          </div>
         </div>
 
         <div className="mt-5 grid grid-cols-2 gap-3 border-t border-stone-100 pt-4 dark:border-emerald-950/50 sm:grid-cols-4">
@@ -295,6 +444,24 @@ export function CharacterWorkspace() {
           </div>
         </div>
       </header>
+
+      {/* Banner Sesi Berakhir */}
+      {sessionExpired ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200"
+        >
+          <span>
+            Sesi login berakhir (401). Silakan masuk kembali untuk menyimpan atau menghapus snapshot.
+          </span>
+          <Link
+            href="/login"
+            className="shrink-0 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700"
+          >
+            Masuk ke /login
+          </Link>
+        </div>
+      ) : null}
 
       {/* Feedback Banner */}
       {notice ? (
@@ -455,7 +622,7 @@ export function CharacterWorkspace() {
             Simpan Snapshot Evaluasi
           </h2>
           <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-            Rekam skor saat ini untuk dibandingkan dengan bulan atau minggu berikutnya.
+            Rekam skor saat ini ke server untuk dibandingkan dengan bulan atau minggu berikutnya.
           </p>
 
           <form onSubmit={handleSaveSnapshot} className="mt-4 space-y-4">
@@ -469,7 +636,7 @@ export function CharacterWorkspace() {
               <input
                 id={labelInputId}
                 type="text"
-                maxLength={100}
+                maxLength={120}
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
                 placeholder="Contoh: Awal Semester / Desember 2026"
@@ -516,7 +683,7 @@ export function CharacterWorkspace() {
               <textarea
                 id={noteInputId}
                 rows={3}
-                maxLength={500}
+                maxLength={2000}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Apa konteks atau perubahan paling terasa di periode ini?"
@@ -526,9 +693,12 @@ export function CharacterWorkspace() {
 
             <button
               type="submit"
-              className="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              disabled={isSubmitting}
+              className="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Simpan Snapshot ({avgScore}/10)
+              {isSubmitting
+                ? "Menyimpan Snapshot..."
+                : `Simpan Snapshot (${avgScore}/10)`}
             </button>
           </form>
         </section>
@@ -557,7 +727,7 @@ export function CharacterWorkspace() {
           {snapshots.length === 0 ? (
             <div className="rounded-xl border border-dashed border-stone-200 bg-stone-50/70 p-6 text-center dark:border-emerald-950/60 dark:bg-[#101613]">
               <p className="text-sm font-medium text-stone-700 dark:text-stone-200">
-                Belum ada snapshot tersimpan
+                Belum ada snapshot tersimpan di server
               </p>
               <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
                 Atur skor 9 nilai karakter di atas lalu simpan snapshot pertamamu untuk mulai melacak perkembangan.
@@ -568,6 +738,8 @@ export function CharacterWorkspace() {
               {snapshots.map((snap) => {
                 const isSelected = compareId === snap.id;
                 const snapAvg = getAverageScore(snap.scores);
+                const isDeletingThis = deletingId === snap.id;
+
                 return (
                   <div
                     key={snap.id}
@@ -599,8 +771,9 @@ export function CharacterWorkspace() {
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        disabled={isDeletingThis}
                         onClick={() => setCompareId(isSelected ? "" : snap.id)}
-                        className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                        className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-60 ${
                           isSelected
                             ? "bg-amber-500 text-white hover:bg-amber-600"
                             : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#141b18] dark:text-stone-200 dark:hover:bg-emerald-950/50"
@@ -611,8 +784,9 @@ export function CharacterWorkspace() {
 
                       <button
                         type="button"
+                        disabled={isDeletingThis}
                         onClick={() => handleLoadIntoSliders(snap)}
-                        className="rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:border-emerald-900/60 dark:bg-[#141b18] dark:text-stone-200 dark:hover:bg-emerald-950/50"
+                        className="rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-60 dark:border-emerald-900/60 dark:bg-[#141b18] dark:text-stone-200 dark:hover:bg-emerald-950/50"
                       >
                         Muat
                       </button>
@@ -621,15 +795,17 @@ export function CharacterWorkspace() {
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
+                            disabled={isDeletingThis}
                             onClick={() => handleDeleteSnapshot(snap.id)}
-                            className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700"
+                            className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
                           >
-                            Ya, Hapus
+                            {isDeletingThis ? "Menghapus..." : "Ya, Hapus"}
                           </button>
                           <button
                             type="button"
+                            disabled={isDeletingThis}
                             onClick={() => setConfirmDeleteId(null)}
-                            className="rounded-lg border border-stone-200 px-2 py-1.5 text-xs text-stone-600 dark:border-emerald-900/60 dark:text-stone-300"
+                            className="rounded-lg border border-stone-200 px-2 py-1.5 text-xs text-stone-600 disabled:opacity-60 dark:border-emerald-900/60 dark:text-stone-300"
                           >
                             Batal
                           </button>
@@ -637,8 +813,9 @@ export function CharacterWorkspace() {
                       ) : (
                         <button
                           type="button"
+                          disabled={deletingId !== null}
                           onClick={() => setConfirmDeleteId(snap.id)}
-                          className="rounded-lg px-2 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                          className="rounded-lg px-2 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-60 dark:text-rose-400 dark:hover:bg-rose-950/40"
                         >
                           Hapus
                         </button>

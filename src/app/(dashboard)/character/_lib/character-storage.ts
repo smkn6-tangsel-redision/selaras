@@ -1,13 +1,23 @@
 import {
   CHARACTER_TRAITS,
+  type ApiErrorResponse,
+  type ApiResponse,
   type CharacterScoreMap,
   type CharacterSnapshot,
   type CharacterTrait,
   type DateString,
 } from "@/types";
 
-export const CHARACTER_STORAGE_KEY = "selaras:character:v1";
-export const CHARACTER_DRAFT_STORAGE_KEY = "selaras:character:draft:v1";
+export type SaveStatus = "idle" | "saving" | "saved" | "error";
+
+export type ApiResult<T> =
+  | { ok: true; data: T; message?: string }
+  | {
+      ok: false;
+      unauthorized: boolean;
+      message: string;
+      details?: Partial<Record<string, string[]>>;
+    };
 
 const MIN_SCORE = 1;
 const MAX_SCORE = 10;
@@ -63,29 +73,15 @@ export function formatDateShort(dateStr: DateString): string {
   return `${d} ${INDONESIAN_SHORT_MONTHS[m - 1] ?? ""} ${y}`;
 }
 
-export function createSnapshotId(): string {
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.randomUUID === "function"
-  ) {
-    return `snap-${crypto.randomUUID()}`;
-  }
-  return `snap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+export function formatTimeShort(date: Date): string {
+  return date.toLocaleTimeString("id-ID", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
-export function isCharacterScoreMap(
-  value: unknown
-): value is CharacterScoreMap {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return CHARACTER_TRAITS.every(
-    (trait) =>
-      typeof record[trait.key] === "number" &&
-      Number.isFinite(record[trait.key] as number)
-  );
-}
-
-function normalizeScoreMap(raw: CharacterScoreMap): CharacterScoreMap {
+export function normalizeScoreMap(raw: CharacterScoreMap): CharacterScoreMap {
   return {
     DISCIPLINE: clampScore(raw.DISCIPLINE),
     EMPATHY: clampScore(raw.EMPATHY),
@@ -99,22 +95,6 @@ function normalizeScoreMap(raw: CharacterScoreMap): CharacterScoreMap {
   };
 }
 
-function isCharacterSnapshotRecord(item: unknown): item is CharacterSnapshot {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-  const record = item as Record<string, unknown>;
-  return (
-    typeof record.id === "string" &&
-    record.id.trim().length > 0 &&
-    typeof record.label === "string" &&
-    record.label.trim().length > 0 &&
-    typeof record.date === "string" &&
-    isValidDateString(record.date) &&
-    (typeof record.note === "string" || record.note === null) &&
-    isCharacterScoreMap(record.scores) &&
-    typeof record.createdAt === "string"
-  );
-}
-
 export function sortSnapshotsNewestFirst(
   snapshots: CharacterSnapshot[]
 ): CharacterSnapshot[] {
@@ -123,86 +103,6 @@ export function sortSnapshotsNewestFirst(
     if (byDate !== 0) return byDate;
     return b.createdAt.localeCompare(a.createdAt);
   });
-}
-
-export function readCharacterSnapshots(): {
-  snapshots: CharacterSnapshot[];
-  corrupt: boolean;
-} {
-  if (typeof window === "undefined") {
-    return { snapshots: [], corrupt: false };
-  }
-  try {
-    const raw = window.localStorage.getItem(CHARACTER_STORAGE_KEY);
-    if (!raw) return { snapshots: [], corrupt: false };
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { snapshots: [], corrupt: true };
-    }
-    const rawList = (parsed as Record<string, unknown>).snapshots;
-    if (!Array.isArray(rawList)) {
-      return { snapshots: [], corrupt: true };
-    }
-
-    const seenIds = new Set<string>();
-    const valid: CharacterSnapshot[] = [];
-    for (const item of rawList) {
-      if (!isCharacterSnapshotRecord(item)) continue;
-      if (seenIds.has(item.id)) continue;
-      seenIds.add(item.id);
-      valid.push({
-        ...item,
-        label: item.label.trim(),
-        note: item.note ? item.note.trim() || null : null,
-        scores: normalizeScoreMap(item.scores),
-      });
-    }
-
-    return { snapshots: sortSnapshotsNewestFirst(valid), corrupt: false };
-  } catch {
-    return { snapshots: [], corrupt: true };
-  }
-}
-
-export function writeCharacterSnapshots(
-  snapshots: CharacterSnapshot[]
-): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    window.localStorage.setItem(
-      CHARACTER_STORAGE_KEY,
-      JSON.stringify({ snapshots: sortSnapshotsNewestFirst(snapshots) })
-    );
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function readCharacterDraftScores(): CharacterScoreMap {
-  if (typeof window === "undefined") return { ...DEFAULT_CHARACTER_SCORES };
-  try {
-    const raw = window.localStorage.getItem(CHARACTER_DRAFT_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_CHARACTER_SCORES };
-    const parsed: unknown = JSON.parse(raw);
-    if (!isCharacterScoreMap(parsed)) return { ...DEFAULT_CHARACTER_SCORES };
-    return normalizeScoreMap(parsed);
-  } catch {
-    return { ...DEFAULT_CHARACTER_SCORES };
-  }
-}
-
-export function writeCharacterDraftScores(scores: CharacterScoreMap): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    window.localStorage.setItem(
-      CHARACTER_DRAFT_STORAGE_KEY,
-      JSON.stringify(normalizeScoreMap(scores))
-    );
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function getAverageScore(scores: CharacterScoreMap): number {
@@ -233,4 +133,154 @@ export function getTopTrait(scores: CharacterScoreMap): {
 export function formatDelta(delta: number): string {
   if (delta > 0) return `+${delta}`;
   return String(delta);
+}
+
+// -----------------------------------------------------------------------------
+// REST API Client (/api/character/snapshots & /api/character/snapshots/[id])
+// -----------------------------------------------------------------------------
+
+function formatApiErrorMessage(error: ApiErrorResponse["error"]): string {
+  if (error.details) {
+    for (const messages of Object.values(error.details)) {
+      if (messages && messages.length > 0 && messages[0]) {
+        return messages[0];
+      }
+    }
+  }
+  return error.message || "Terjadi kesalahan pada server.";
+}
+
+async function requestJson<T>(
+  input: string,
+  init?: RequestInit
+): Promise<ApiResult<T>> {
+  try {
+    const response = await fetch(input, {
+      cache: "no-store",
+      ...init,
+      headers: {
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+
+    let parsed: ApiResponse<T> | null = null;
+    try {
+      parsed = (await response.json()) as ApiResponse<T>;
+    } catch {
+      parsed = null;
+    }
+
+    if (
+      response.status === 401 ||
+      (parsed && !parsed.success && parsed.error.code === "UNAUTHORIZED")
+    ) {
+      return {
+        ok: false,
+        unauthorized: true,
+        message:
+          parsed && !parsed.success
+            ? parsed.error.message
+            : "Sesi belum aktif. Silakan masuk terlebih dahulu.",
+      };
+    }
+
+    if (!parsed) {
+      return {
+        ok: false,
+        unauthorized: false,
+        message: `Respons server tidak valid (HTTP ${response.status}).`,
+      };
+    }
+
+    if (!response.ok || !parsed.success) {
+      const errObj = !parsed.success
+        ? parsed.error
+        : {
+            code: "INTERNAL_ERROR" as const,
+            message: `Permintaan gagal (HTTP ${response.status}).`,
+          };
+      return {
+        ok: false,
+        unauthorized: false,
+        message: formatApiErrorMessage(errObj),
+        details: errObj.details,
+      };
+    }
+
+    return {
+      ok: true,
+      data: parsed.data,
+      message: parsed.message,
+    };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      return {
+        ok: false,
+        unauthorized: false,
+        message: "Permintaan dibatalkan.",
+      };
+    }
+    return {
+      ok: false,
+      unauthorized: false,
+      message: "Gagal terhubung ke server. Periksa koneksi internetmu.",
+    };
+  }
+}
+
+export async function fetchCharacterSnapshots(
+  signal?: AbortSignal
+): Promise<ApiResult<CharacterSnapshot[]>> {
+  const result = await requestJson<CharacterSnapshot[]>(
+    "/api/character/snapshots",
+    { method: "GET", signal }
+  );
+  if (!result.ok) return result;
+  return {
+    ...result,
+    data: sortSnapshotsNewestFirst(
+      result.data.map((snap) => ({
+        ...snap,
+        scores: normalizeScoreMap(snap.scores),
+      }))
+    ),
+  };
+}
+
+export async function createCharacterSnapshot(input: {
+  label: string;
+  date: DateString;
+  note: string | null;
+  scores: CharacterScoreMap;
+}): Promise<ApiResult<CharacterSnapshot>> {
+  const result = await requestJson<CharacterSnapshot>(
+    "/api/character/snapshots",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        label: input.label,
+        date: input.date,
+        note: input.note,
+        scores: normalizeScoreMap(input.scores),
+      }),
+    }
+  );
+  if (!result.ok) return result;
+  return {
+    ...result,
+    data: {
+      ...result.data,
+      scores: normalizeScoreMap(result.data.scores),
+    },
+  };
+}
+
+export async function deleteCharacterSnapshot(
+  id: string
+): Promise<ApiResult<{ id: string }>> {
+  return requestJson<{ id: string }>(
+    `/api/character/snapshots/${encodeURIComponent(id)}`,
+    { method: "DELETE" }
+  );
 }
