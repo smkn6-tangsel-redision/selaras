@@ -2,61 +2,63 @@
 
 Aplikasi web jurnal terpadu (7 modul) untuk menggabungkan refleksi harian, pelacak kebiasaan, manajemen energi sosial (*social battery*), catatan koding, portofolio karier, dan pengembangan karakter dalam satu tempat yang tenang dan responsif.
 
+## Status Saat Ini
+- **8 halaman dashboard lengkap:** `/`, `/self-growth`, `/habits`, `/coding`, `/mindfulness`, `/character`, `/professional`, `/settings`
+- **Halaman auth:** `/login` (email/password + tombol **Coba Demo (30 Hari)**) & `/register`
+- **30 REST API Route Handlers** (`src/app/api/`) tervalidasi Zod v4 & terisolasi per `userId`:
+  - Auth: `/api/auth/[...nextauth]`, `/api/auth/register`, `/api/auth/me`, `/api/auth/demo`
+  - Dashboard & Settings: `/api/dashboard`, `/api/settings`, `/api/settings/export`, `/api/settings/import`
+  - Modul: `/api/professional/{compass,logs,logs/[id],achievements,achievements/[id]}`, `/api/self-growth/{daily,reflections}`, `/api/coding/{projects,projects/[id],projects/[id]/notes,bugs,bugs/[id],tags}`, `/api/habits/{butterfly,atomic,atomic/[id],atomic/logs,battery}`, `/api/character/{snapshots,snapshots/[id]}`, `/api/mindfulness/{intentions,habits}`
+- **Auth.js v5 (Credentials + JWT)** aktif di `src/auth.ts` dengan fallback **Mode Demo** eksplisit (`ALLOW_DEMO_MODE="true"` + cookie `selaras_demo_mode=1`). Akun demo (`isGuest: true`, `passwordHash: null`) diblokir dari login password.
+
 ## Tech Stack
-- **Frontend & Backend:** Next.js 16 (App Router) + TypeScript (`strict`) + Tailwind CSS v4
-- **Database:** PostgreSQL (**Neon Serverless**, region Singapore)
+- **Frontend & Backend:** Next.js 16.5.3 (App Router, `cacheComponents: true`) + React 19.3.1 + TypeScript (`strict`) + Tailwind CSS v4
+- **Database:** PostgreSQL (**Neon Serverless**)
 - **ORM:** Prisma **v7.10.1** (`@prisma/adapter-neon`) — *jangan upgrade ke Prisma v8 tanpa koordinasi tim*
-- **Validasi:** Zod v4
-- **API Pattern:** REST API Route Handlers (`src/app/api/`)
+- **Auth & Validasi:** Auth.js v5 (`next-auth@beta`), `bcryptjs`, Zod v4
 
 ---
 
-## Pembagian Tugas & Folder (Tim 4 Orang)
+## Setup Lokal
 
-| Peran | Branch Disarankan | Folder Utama | Fokus Modul |
-|---|---|---|---|
-| **Orang 1** — Lead Frontend | `feat/dashboard` | `src/app/layout.tsx`, `src/components/ui/`, `src/components/charts/`, `src/app/(dashboard)/page.tsx` | UI Shell (sidebar + bottom bar HP), Dark/Light Mode, Dashboard Read-Only, SVG custom (5 Heatmap, Radar Chart, mood strip, battery trend) |
-| **Orang 2** — Refleksi & Karakter | `feat/mindfulness` | `src/app/(dashboard)/{self-growth,character,mindfulness,settings}/` | Jurnal 5-in-1 + refleksi mingguan/bulanan, Radar Karakter (9 slider + snapshot), Karakter & Mindfulness, Pengaturan (Export/Import JSON & toggle modul) |
-| **Orang 3** — Karier, Koding & Habit | `feat/coding-habits` | `src/app/(dashboard)/{professional,coding,habits}/` | Profesional & Portofolio (*Copy CV* & *Export CSV*), Jurnal Koding (roadmap + Bug Log aman XSS), Habit & Battery (*Social Butterfly*, *Atomic Habits*, *Boundary Log*) |
-| **Orang 4** — Lead Backend | `feat/backend-db` | `prisma/`, `src/app/api/`, `src/lib/`, `src/types/` | Kontrak `src/types/index.ts`, skema DB & seeder 30 hari, REST API + validasi Zod, Auth + Demo Mode, deploy Vercel & Neon |
+1. Install dependencies: `npm install`
+2. Salin `.env.example` → `.env.local` dan isi variabel berikut (jangan commit `.env.local`):
+   - `DATABASE_URL` (pooled, berisi `-pooler`)
+   - `DATABASE_URL_UNPOOLED` (direct/unpooled, untuk Prisma CLI)
+   - `AUTH_SECRET` (generate: `npx auth secret`)
+   - `ALLOW_DEMO_MODE` (`"true"` jika ingin tombol **Coba Demo** aktif)
+3. Generate Prisma Client: `npx prisma generate`
+4. Jalankan server dev: `npm run dev` → [http://localhost:3000](http://localhost:3000)
 
----
-
-## Setup Lokal (Setelah Clone via GitHub Desktop)
-
-1. **Install dependencies:**
-   ```bash
-   npm install
-   ```
-2. **Buat file `.env.local`:**
-   Salin isi `.env.example` menjadi `.env.local`, lalu minta `DATABASE_URL` dan `DATABASE_URL_UNPOOLED` (Neon branch **`dev`**) kepada Lead Backend lewat jalur privat (**jangan pernah commit `.env.local`**).
-3. **Generate Prisma Client:**
-   ```bash
-   npx prisma generate
-   ```
-4. **Jalankan server dev:**
-   ```bash
-   npm run dev
-   ```
-   Buka [http://localhost:3000](http://localhost:3000).
-
-*(Khusus Lead Backend — jalankan migrasi & seed saat skema berubah:)*
+*(Lead Backend — migrasi & seed:)*
 ```bash
 npx prisma migrate dev --name nama_perubahan
 npx prisma db seed
-npx prisma studio
 ```
 
 ---
 
-## Aturan Wajib & Alur Git Tim
+## Environment Variables di Vercel
+Set ke-4 variabel berikut di **Project Settings → Environment Variables**:
 
-1. **Selalu mulai dari branch `dev`:** buat branch fitur (`feat/...`) dari `dev`, lalu gabungkan lewat **Pull Request → `dev`**. Branch `main` khusus versi stabil/deploy.
-2. **Jangan install library baru diam-diam** di branch masing-masing agar `package-lock.json` tidak konflik. Kabari grup dulu kalau perlu package baru.
-3. **Patuhi kontrak bersama di [`src/types/index.ts`](src/types/index.ts):**
-   - Semua tanggal harian wajib format string **`"YYYY-MM-DD"`** (gunakan helper di `src/lib/dates.ts`).
-   - Props `RadarChartProps` dipakai bersama oleh Orang 1 dan Orang 2.
-   - Format balasan API mengikuti `ApiResponse<T>` (lihat helper `src/lib/api-response.ts`).
-4. **Keamanan:** `userId` wajib diambil dari `requireUserId()` di server (`src/lib/auth.ts`), **bukan** dari body request.
-5. **Contoh pola CRUD standar:** lihat `src/app/api/coding/projects/` dan `src/lib/validators/coding.ts`.
-6. **Akun demo (30 hari data seed):** `demo@selaras.app` (`ALLOW_DEMO_MODE="true"`).
+| Variable | Keterangan |
+|---|---|
+| `DATABASE_URL` | Pooled Neon connection string (runtime aplikasi) |
+| `DATABASE_URL_UNPOOLED` | Direct/unpooled Neon connection string (migrasi Prisma CLI) |
+| `AUTH_SECRET` | Secret acak untuk enkripsi JWT Auth.js v5 (`npx auth secret`) |
+| `ALLOW_DEMO_MODE` | `"true"` untuk mengaktifkan tombol **Coba Demo (30 Hari)**, atau `"false"` untuk menonaktifkan |
+
+---
+
+## Checklist Handoff Tim (Orang 1–3)
+- [ ] **Orang 1 (`src/app/layout.tsx`, `src/components/**`, `/`):** Pindahkan `AppShell` dari `src/app/layout.tsx` ke `src/app/(dashboard)/layout.tsx` agar `/login` dan `/register` tampil tanpa sidebar/bottom bar; ganti `dashboardMockData` dengan `GET /api/dashboard`; tambahkan tombol logout (`signOut()` / `DELETE /api/auth/demo`).
+- [ ] **Orang 2 (`self-growth`, `character`, `mindfulness`, `settings`):** Sambungkan state `localStorage` ke `/api/self-growth/*`, `/api/character/*`, `/api/mindfulness/*`, dan `/api/settings{,/export,/import}`.
+- [ ] **Orang 3 (`professional`, `coding`, `habits`):** Sambungkan state `localStorage` ke `/api/professional/*`, `/api/coding/*`, dan `/api/habits/*`.
+
+---
+
+## Aturan Wajib & Kontrak
+1. Mulai branch fitur (`feat/...`) dari `dev`, lalu PR ke `dev`. Branch `main` khusus versi stabil/deploy.
+2. Patuhi kontrak bersama di [`src/types/index.ts`](src/types/index.ts) (tanggal harian wajib `"YYYY-MM-DD"`, balasan API mengikuti `ApiResponse<T>`).
+3. `userId` wajib diambil dari `requireUserId()` di `src/lib/auth.ts`, bukan dari body/query request.
+4. Akun seed demo (30 hari): `demo@selaras.app` (akses lewat tombol **Coba Demo** saat `ALLOW_DEMO_MODE="true"`).

@@ -121,7 +121,14 @@ export const QUOTE_PRESETS: ReadonlyArray<string> = [
 ]
 
 export function isValidDateString(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [y, m, d] = value.split('-').map(Number)
+  const utc = new Date(Date.UTC(y, m - 1, d))
+  return (
+    utc.getUTCFullYear() === y &&
+    utc.getUTCMonth() === m - 1 &&
+    utc.getUTCDate() === d
+  )
 }
 
 /** Memformat "YYYY-MM-DD" ke bahasa Indonesia secara deterministik (bebas geser timezone). */
@@ -200,6 +207,21 @@ function isCharacterHabitLogRecord(item: unknown): item is CharacterHabitLog {
   )
 }
 
+function dedupeByKey<T extends { updatedAt: string }>(
+  items: T[],
+  getKey: (item: T) => string
+): T[] {
+  const map = new Map<string, T>()
+  for (const item of items) {
+    const key = getKey(item)
+    const prev = map.get(key)
+    if (!prev || item.updatedAt.localeCompare(prev.updatedAt) >= 0) {
+      map.set(key, item)
+    }
+  }
+  return Array.from(map.values())
+}
+
 export function readMindfulnessStore(): MindfulnessLocalStore {
   if (typeof window === 'undefined') return createEmptyStore()
   try {
@@ -209,10 +231,16 @@ export function readMindfulnessStore(): MindfulnessLocalStore {
     if (!parsed || typeof parsed !== 'object') return createEmptyStore()
     const obj = parsed as Record<string, unknown>
     const morningIntentions = Array.isArray(obj.morningIntentions)
-      ? obj.morningIntentions.filter(isMorningIntentionRecord)
+      ? dedupeByKey(
+          obj.morningIntentions.filter(isMorningIntentionRecord),
+          (item) => item.date
+        )
       : []
     const characterHabitLogs = Array.isArray(obj.characterHabitLogs)
-      ? obj.characterHabitLogs.filter(isCharacterHabitLogRecord)
+      ? dedupeByKey(
+          obj.characterHabitLogs.filter(isCharacterHabitLogRecord),
+          (log) => `${log.date}|${log.trait}`
+        )
       : []
     return { morningIntentions, characterHabitLogs }
   } catch {
@@ -220,12 +248,13 @@ export function readMindfulnessStore(): MindfulnessLocalStore {
   }
 }
 
-export function writeMindfulnessStore(store: MindfulnessLocalStore): void {
-  if (typeof window === 'undefined') return
+export function writeMindfulnessStore(store: MindfulnessLocalStore): boolean {
+  if (typeof window === 'undefined') return false
   try {
     window.localStorage.setItem(MINDFULNESS_STORAGE_KEY, JSON.stringify(store))
+    return true
   } catch {
-    // Abaikan error kuota penuh atau private mode browser agar UI tetap berjalan
+    return false
   }
 }
 

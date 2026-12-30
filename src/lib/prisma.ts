@@ -10,21 +10,29 @@ const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }
 
-function createPrismaClient(): PrismaClient {
-  const connectionString = process.env.DATABASE_URL
+function getPrismaClient(): PrismaClient {
+  if (!globalForPrisma.prisma) {
+    const connectionString = process.env.DATABASE_URL
 
-  if (!connectionString) {
-    throw new Error(
-      'DATABASE_URL belum diatur. Pastikan .env.local sudah diisi dari dashboard Neon.'
-    )
+    if (!connectionString) {
+      throw new Error(
+        'DATABASE_URL belum diatur. Pastikan .env.local sudah diisi dari dashboard Neon.'
+      )
+    }
+
+    const adapter = new PrismaNeon({ connectionString })
+    globalForPrisma.prisma = new PrismaClient({ adapter })
   }
 
-  const adapter = new PrismaNeon({ connectionString })
-  return new PrismaClient({ adapter })
+  return globalForPrisma.prisma
 }
 
-export const prisma = globalForPrisma.prisma ?? createPrismaClient()
-
-if (process.env.NODE_ENV !== 'production') {
-  globalForPrisma.prisma = prisma
-}
+// Lazy init so importing this module during build without DATABASE_URL won't crash.
+export const prisma: PrismaClient = new Proxy({} as PrismaClient, {
+  get(_target, prop, receiver) {
+    if (prop === 'then') return undefined
+    const client = getPrismaClient()
+    const value = Reflect.get(client, prop, receiver)
+    return typeof value === 'function' ? value.bind(client) : value
+  },
+})

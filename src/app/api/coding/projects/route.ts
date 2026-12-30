@@ -20,8 +20,8 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url)
     const queryParsed = codingProjectQuerySchema.safeParse({
-      status: searchParams.get('status') ?? undefined,
-      q: searchParams.get('q') ?? undefined,
+      status: searchParams.get('status') || undefined,
+      q: searchParams.get('q')?.trim() || undefined,
     })
 
     if (!queryParsed.success) {
@@ -35,17 +35,10 @@ export async function GET(request: Request) {
       where: {
         userId, // Selalu terikat ke userId dari session server
         ...(status ? { status } : {}),
-        ...(q
-          ? {
-              OR: [
-                { title: { contains: q, mode: 'insensitive' } },
-                { description: { contains: q, mode: 'insensitive' } },
-              ],
-            }
-          : {}),
       },
       include: {
         notes: {
+          where: { userId },
           orderBy: { date: 'desc' },
           take: 5,
         },
@@ -53,7 +46,16 @@ export async function GET(request: Request) {
       orderBy: [{ updatedAt: 'desc' }],
     })
 
-    const data = projects.map((p) => ({
+    const needle = q?.toLowerCase()
+    const filtered = needle
+      ? projects.filter((p) =>
+          [p.title, p.description ?? '', p.techStack.join(' ')].some((field) =>
+            field.toLowerCase().includes(needle)
+          )
+        )
+      : projects
+
+    const data = filtered.map((p) => ({
       ...p,
       createdAt: p.createdAt.toISOString(),
       updatedAt: p.updatedAt.toISOString(),
@@ -98,6 +100,7 @@ export async function POST(request: Request) {
     return created(
       {
         ...project,
+        notes: [],
         createdAt: project.createdAt.toISOString(),
         updatedAt: project.updatedAt.toISOString(),
       },

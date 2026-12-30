@@ -61,6 +61,7 @@ export function RadarChart({
   className = "",
 }: RadarChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragMovedRef = useRef(false);
   const [activeTrait, setActiveTrait] = useState<CharacterTrait | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -68,7 +69,12 @@ export function RadarChart({
   const cx = size / 2;
   const cy = size / 2;
   const maxRadius = size * 0.31;
-  const labelRadius = maxRadius + 28;
+  const labelRadius = maxRadius + 24;
+  // Padding horizontal extra agar label terpanjang ("Rendah Hati (10)") tidak terpotong di layar sempit
+  const padX = 72;
+  const padY = 16;
+  const vbWidth = size + padX * 2;
+  const vbHeight = size + padY * 2;
 
   const axes = useMemo(() => {
     return CHARACTER_TRAITS.map((trait, index) => {
@@ -120,8 +126,8 @@ export function RadarChart({
     const rect = svgRef.current.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
 
-    const svgX = ((clientX - rect.left) / rect.width) * size;
-    const svgY = ((clientY - rect.top) / rect.height) * size;
+    const svgX = -padX + ((clientX - rect.left) / rect.width) * vbWidth;
+    const svgY = -padY + ((clientY - rect.top) / rect.height) * vbHeight;
     const dx = svgX - cx;
     const dy = svgY - cy;
 
@@ -174,26 +180,40 @@ export function RadarChart({
 
   return (
     <div className={`flex flex-col items-center ${className}`}>
-      <div className="relative w-full max-w-[380px]">
+      <div className="relative w-full max-w-[420px]">
         <svg
           ref={svgRef}
-          viewBox={`0 0 ${size} ${size}`}
-          className={`h-auto w-full select-none overflow-visible ${
+          viewBox={`${-padX} ${-padY} ${vbWidth} ${vbHeight}`}
+          className={`h-auto w-full select-none ${
             interactive ? "touch-none" : ""
           }`}
-          role="img"
+          role={interactive ? undefined : "img"}
           aria-label="Radar Chart 9 Nilai Karakter"
           onPointerMove={(e) => {
             if (isDragging && interactive) {
+              dragMovedRef.current = true;
               updateFromPointer(e.clientX, e.clientY, activeTrait ?? undefined);
             }
           }}
-          onPointerUp={() => setIsDragging(false)}
-          onPointerLeave={() => setIsDragging(false)}
-          onClick={(e) => {
-            if (interactive && !isDragging) {
-              updateFromPointer(e.clientX, e.clientY);
+          onPointerUp={(e) => {
+            setIsDragging(false);
+            if (svgRef.current?.hasPointerCapture?.(e.pointerId)) {
+              svgRef.current.releasePointerCapture(e.pointerId);
             }
+          }}
+          onPointerCancel={(e) => {
+            setIsDragging(false);
+            if (svgRef.current?.hasPointerCapture?.(e.pointerId)) {
+              svgRef.current.releasePointerCapture(e.pointerId);
+            }
+          }}
+          onClick={(e) => {
+            if (!interactive || isDragging) return;
+            if (dragMovedRef.current) {
+              dragMovedRef.current = false;
+              return;
+            }
+            updateFromPointer(e.clientX, e.clientY);
           }}
         >
           {/* Ring panduan skala 2, 4, 6, 8, 10 */}
@@ -264,7 +284,7 @@ export function RadarChart({
                   cx={axis.point.x}
                   cy={axis.point.y}
                   r={interactive ? (isActive ? 6.5 : 5) : isActive ? 5.5 : 4}
-                  tabIndex={0}
+                  tabIndex={interactive ? 0 : undefined}
                   role={interactive ? "slider" : "img"}
                   aria-label={`${axis.label}: ${axis.score} dari ${MAX_SCORE}`}
                   aria-valuemin={interactive ? MIN_SCORE : undefined}
@@ -273,8 +293,10 @@ export function RadarChart({
                   onPointerDown={(e) => {
                     if (!interactive) return;
                     e.stopPropagation();
+                    dragMovedRef.current = false;
                     setActiveTrait(axis.key);
                     setIsDragging(true);
+                    svgRef.current?.setPointerCapture?.(e.pointerId);
                   }}
                   onMouseEnter={() => setActiveTrait(axis.key)}
                   onMouseLeave={() => {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useId, useMemo, useState } from "react";
 import {
   MOOD_OPTIONS,
   type BatteryTrendPoint,
@@ -86,41 +86,44 @@ function MoodFaceGlyph({ mood }: { mood: MoodLevel | null }) {
 
 export function MoodStrip({ items }: { items: MoodStripItem[] }) {
   return (
-    <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
-      {items.map((item) => {
-        const { weekday, dayMonth } = formatShortDay(item.date);
-        const meta = item.mood
-          ? MOOD_OPTIONS.find((m) => m.value === item.mood)
-          : null;
+    <div className="overflow-x-auto pb-1">
+      <div className="grid min-w-[420px] grid-cols-7 gap-1.5 sm:min-w-0 sm:gap-2">
+        {items.map((item) => {
+          const { weekday, dayMonth } = formatShortDay(item.date);
+          const meta = item.mood
+            ? MOOD_OPTIONS.find((m) => m.value === item.mood)
+            : null;
 
-        return (
-          <div
-            key={item.date}
-            className={`flex flex-col items-center justify-between rounded-xl border px-1.5 py-2.5 text-center transition-colors ${
-              item.mood
-                ? MOOD_SURFACE_CLASSES[item.mood]
-                : "border-stone-200/80 bg-stone-50/70 text-stone-400 dark:border-emerald-950/60 dark:bg-[#101613] dark:text-stone-500"
-            }`}
-          >
-            <span className="text-[10px] font-medium uppercase tracking-wide opacity-80">
-              {weekday}
-            </span>
-            <div className="my-1.5">
-              <MoodFaceGlyph mood={item.mood} />
+          return (
+            <div
+              key={item.date}
+              className={`flex flex-col items-center justify-between rounded-xl border px-1.5 py-2.5 text-center transition-colors ${
+                item.mood
+                  ? MOOD_SURFACE_CLASSES[item.mood]
+                  : "border-stone-200/80 bg-stone-50/70 text-stone-400 dark:border-emerald-950/60 dark:bg-[#101613] dark:text-stone-500"
+              }`}
+            >
+              <span className="text-[10px] font-medium uppercase tracking-wide opacity-80">
+                {weekday}
+              </span>
+              <div className="my-1.5">
+                <MoodFaceGlyph mood={item.mood} />
+              </div>
+              <span className="line-clamp-1 text-[10px] font-semibold">
+                {meta ? meta.label : "Kosong"}
+              </span>
+              <span className="mt-0.5 text-[9px] opacity-70">{dayMonth}</span>
             </div>
-            <span className="line-clamp-1 text-[10px] font-semibold">
-              {meta ? meta.label : "Kosong"}
-            </span>
-            <span className="mt-0.5 text-[9px] opacity-70">{dayMonth}</span>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
 
 export function BatteryTrendChart({ points }: { points: BatteryTrendPoint[] }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const gradientId = `selaras-battery-${useId().replace(/:/g, "")}`;
 
   const width = 560;
   const height = 180;
@@ -146,24 +149,50 @@ export function BatteryTrendChart({ points }: { points: BatteryTrendPoint[] }) {
     });
   }, [points, plotW, plotH]);
 
-  const validPoints = coordinates.filter(
-    (c): c is typeof c & { y: number } => c.y !== null
-  );
+  const hasValidPoints = coordinates.some((c) => c.y !== null);
 
-  const linePath = useMemo(() => {
-    if (validPoints.length === 0) return "";
-    return validPoints
-      .map((pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
-      .join(" ");
-  }, [validPoints]);
+  // Pisahkan path per segmen kontigu agar garis & area tidak menjembatani celah null
+  const { linePath, areaPaths } = useMemo(() => {
+    const segments: Array<Array<{ x: number; y: number }>> = [];
+    let current: Array<{ x: number; y: number }> = [];
 
-  const areaPath = useMemo(() => {
-    if (validPoints.length === 0) return "";
-    const first = validPoints[0];
-    const last = validPoints[validPoints.length - 1];
+    for (const pt of coordinates) {
+      if (pt.y !== null) {
+        current.push({ x: pt.x, y: pt.y });
+      } else if (current.length > 0) {
+        segments.push(current);
+        current = [];
+      }
+    }
+    if (current.length > 0) segments.push(current);
+
     const baseline = padTop + plotH;
-    return `${linePath} L ${last.x.toFixed(1)} ${baseline} L ${first.x.toFixed(1)} ${baseline} Z`;
-  }, [linePath, validPoints, plotH]);
+    const lines = segments
+      .filter((seg) => seg.length >= 2)
+      .map((seg) =>
+        seg
+          .map(
+            (pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`
+          )
+          .join(" ")
+      )
+      .join(" ");
+
+    const areas = segments
+      .filter((seg) => seg.length >= 2)
+      .map((seg) => {
+        const line = seg
+          .map(
+            (pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`
+          )
+          .join(" ");
+        const first = seg[0];
+        const last = seg[seg.length - 1];
+        return `${line} L ${last.x.toFixed(1)} ${baseline} L ${first.x.toFixed(1)} ${baseline} Z`;
+      });
+
+    return { linePath: lines, areaPaths: areas };
+  }, [coordinates, plotH]);
 
   const activePoint =
     hoveredIdx !== null ? coordinates[hoveredIdx] ?? null : null;
@@ -171,6 +200,15 @@ export function BatteryTrendChart({ points }: { points: BatteryTrendPoint[] }) {
     activePoint?.mood
       ? MOOD_OPTIONS.find((m) => m.value === activePoint.mood)
       : null;
+
+  if (!hasValidPoints) {
+    return (
+      <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50/70 px-4 py-8 text-center text-xs text-stone-500 dark:border-emerald-950/70 dark:bg-[#101613] dark:text-stone-400">
+        Belum ada data Social Battery dalam 14 hari terakhir. Gunakan tombol
+        Check-In Ringkas untuk mulai mencatat energi sosialmu.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2">
@@ -197,7 +235,7 @@ export function BatteryTrendChart({ points }: { points: BatteryTrendPoint[] }) {
           aria-label="Grafik tren Social Battery 14 hari"
         >
           <defs>
-            <linearGradient id="selarasBatteryFill" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
               <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
             </linearGradient>
@@ -230,9 +268,9 @@ export function BatteryTrendChart({ points }: { points: BatteryTrendPoint[] }) {
           })}
 
           {/* Area & garis tren */}
-          {areaPath ? (
-            <path d={areaPath} fill="url(#selarasBatteryFill)" />
-          ) : null}
+          {areaPaths.map((d, i) => (
+            <path key={i} d={d} fill={`url(#${gradientId})`} />
+          ))}
           {linePath ? (
             <path
               d={linePath}
@@ -244,10 +282,12 @@ export function BatteryTrendChart({ points }: { points: BatteryTrendPoint[] }) {
             />
           ) : null}
 
-          {/* Label tanggal di sumbu X (tampilkan tiap 2-3 hari agar rapi) */}
+          {/* Label tanggal di sumbu X (hindari tabrakan pada idx 12 & 13) */}
           {coordinates.map((pt, idx) => {
             const showLabel =
-              idx === 0 || idx === coordinates.length - 1 || idx % 3 === 0;
+              idx === 0 ||
+              idx === coordinates.length - 1 ||
+              (idx % 3 === 0 && idx < coordinates.length - 2);
             const { dayMonth } = formatShortDay(pt.date);
             return (
               <g key={pt.date}>

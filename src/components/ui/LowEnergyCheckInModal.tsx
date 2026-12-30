@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { MOOD_OPTIONS, type MoodLevel } from "@/types";
 import {
   loadDashboardSummaryFromStorage,
@@ -8,36 +8,47 @@ import {
 } from "./dashboardMockData";
 import { IconClose } from "./NavIcons";
 
-export function LowEnergyCheckInModal({
-  open,
-  onClose,
-}: {
-  open: boolean;
-  onClose: () => void;
-}) {
-  const initial = open ? loadDashboardSummaryFromStorage().summary : null;
+function LowEnergyCheckInDialog({ onClose }: { onClose: () => void }) {
+  // Mount hanya saat `open` true sehingga nilai awal selalu segar dari storage
   const [mood, setMood] = useState<MoodLevel>(
-    initial?.todayProgress.mood ?? "OKAY"
+    () => loadDashboardSummaryFromStorage().summary.todayProgress.mood ?? "OKAY"
   );
   const [battery, setBattery] = useState<number>(
-    initial?.todayProgress.socialBattery ?? 60
+    () =>
+      loadDashboardSummaryFromStorage().summary.todayProgress.socialBattery ?? 60
   );
   const [note, setNote] = useState("");
   const [savedNotice, setSavedNotice] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
 
-  if (!open) return null;
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+  }, [onClose]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (savedNotice) return;
     saveDashboardCheckIn({
       mood,
       socialBattery: battery,
       shortNote: note.trim() || undefined,
     });
     setSavedNotice(true);
-    window.setTimeout(() => {
-      setSavedNotice(false);
-      setNote("");
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
       onClose();
     }, 550);
   };
@@ -58,7 +69,7 @@ export function LowEnergyCheckInModal({
 
       <form
         onSubmit={handleSubmit}
-        className="relative z-10 w-full max-w-md rounded-t-3xl border border-stone-200 bg-white p-5 shadow-2xl sm:rounded-2xl dark:border-emerald-950/70 dark:bg-[#141b18]"
+        className="relative z-10 max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-stone-200 bg-white p-5 shadow-2xl sm:rounded-2xl dark:border-emerald-950/70 dark:bg-[#141b18]"
       >
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
@@ -87,7 +98,7 @@ export function LowEnergyCheckInModal({
             <label className="mb-2 block text-xs font-medium text-stone-700 dark:text-stone-300">
               Bagaimana perasaanmu sekarang?
             </label>
-            <div className="grid grid-cols-5 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
               {MOOD_OPTIONS.map((option) => {
                 const selected = mood === option.value;
                 return (
@@ -96,7 +107,7 @@ export function LowEnergyCheckInModal({
                     type="button"
                     onClick={() => setMood(option.value)}
                     aria-pressed={selected}
-                    className={`rounded-xl border px-1.5 py-2 text-center text-[11px] font-medium transition-colors ${
+                    className={`rounded-xl border px-2 py-2 text-center text-[11px] font-medium transition-colors ${
                       selected
                         ? "border-emerald-600 bg-emerald-600/12 text-emerald-900 dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-emerald-200"
                         : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100 dark:border-emerald-950/60 dark:bg-[#101613] dark:text-stone-300"
@@ -167,7 +178,8 @@ export function LowEnergyCheckInModal({
           </button>
           <button
             type="submit"
-            className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 dark:bg-emerald-500 dark:text-stone-950 dark:hover:bg-emerald-400"
+            disabled={savedNotice}
+            className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-75 dark:bg-emerald-500 dark:text-stone-950 dark:hover:bg-emerald-400"
           >
             {savedNotice ? "Tersimpan ✓" : "Simpan Check-In"}
           </button>
@@ -175,4 +187,15 @@ export function LowEnergyCheckInModal({
       </form>
     </div>
   );
+}
+
+export function LowEnergyCheckInModal({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  if (!open) return null;
+  return <LowEnergyCheckInDialog onClose={onClose} />;
 }

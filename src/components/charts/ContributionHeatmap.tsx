@@ -125,7 +125,7 @@ export function ContributionHeatmap({
   const step = cellSize + gap;
   const leftPad = compact ? 24 : 28;
   const topPad = 18;
-  const svgWidth = Math.max(leftPad + weekCount * step + 6, 180);
+  const svgWidth = Math.max(leftPad + weekCount * step + 24, 180);
   const svgHeight = topPad + 7 * step + 4;
 
   const dayLabels: Array<{ row: number; text: string }> = [

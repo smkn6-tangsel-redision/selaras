@@ -103,7 +103,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { theme, resolvedTheme, setTheme, cycleTheme, enabledModules, mounted } =
     useSelarasShell();
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [moreOpenPath, setMoreOpenPath] = useState<string | null>(null);
+  const moreOpen = moreOpenPath === pathname;
+  const setMoreOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    setMoreOpenPath((curr) => {
+      const isOpen = curr === pathname;
+      const shouldOpen = typeof next === "function" ? next(isOpen) : next;
+      return shouldOpen ? pathname : null;
+    });
+  };
   const [searchOpen, setSearchOpen] = useState(false);
   const [checkInOpen, setCheckInOpen] = useState(false);
 
@@ -118,6 +126,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
+
+  // Tutup drawer "Lainnya" dengan Escape
+  useEffect(() => {
+    if (!moreOpen) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMoreOpenPath(null);
+      }
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [moreOpen]);
 
   const visibleNavItems = useMemo(
     () =>
@@ -367,7 +388,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             onClick={() => setMoreOpen(false)}
             className="absolute inset-0 bg-black/35 backdrop-blur-[1px]"
           />
-          <div className="absolute inset-x-0 bottom-0 rounded-t-3xl border-t border-stone-200 bg-white p-5 pb-8 shadow-xl dark:border-emerald-950/70 dark:bg-[#141b18]">
+          <div className="absolute inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto rounded-t-3xl border-t border-stone-200 bg-white p-5 pb-8 shadow-xl dark:border-emerald-950/70 dark:bg-[#141b18]">
             <div className="mb-4 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-semibold text-stone-900 dark:text-stone-100">

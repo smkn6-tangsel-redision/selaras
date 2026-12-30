@@ -37,8 +37,193 @@ export const DEFAULT_TAGS: Tag[] = [
   { id: "tag-sql", name: "PostgreSQL", color: "indigo" },
 ];
 
-export function createDefaultProjects(): CodingProject[] {
-  const today = getTodayDateString();
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const VALID_PROJECT_STATUSES = new Set<ProjectStatus>([
+  "NOT_STARTED",
+  "IN_PROGRESS",
+  "COMPLETED",
+]);
+
+export const PROJECT_LIMITS = {
+  titleMin: 2,
+  titleMax: 120,
+  descriptionMax: 1000,
+  techStackMaxItems: 15,
+  techStackItemMax: 40,
+} as const;
+
+export function isValidDateString(value: unknown): value is string {
+  if (typeof value !== "string" || !DATE_REGEX.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return (
+    utc.getUTCFullYear() === year &&
+    utc.getUTCMonth() === month - 1 &&
+    utc.getUTCDate() === day
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isValidTag(value: unknown): value is Tag {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    typeof value.color === "string"
+  );
+}
+
+export function parseStoredProjects(raw: unknown): CodingProject[] | null {
+  if (!Array.isArray(raw)) return null;
+  if (raw.length === 0) return [];
+
+  const valid: CodingProject[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    if (
+      typeof item.id !== "string" ||
+      typeof item.title !== "string" ||
+      !Array.isArray(item.techStack) ||
+      !item.techStack.every((s) => typeof s === "string") ||
+      typeof item.status !== "string" ||
+      !VALID_PROJECT_STATUSES.has(item.status as ProjectStatus) ||
+      typeof item.progress !== "number" ||
+      !Number.isFinite(item.progress) ||
+      typeof item.createdAt !== "string" ||
+      typeof item.updatedAt !== "string"
+    ) {
+      continue;
+    }
+
+    const description =
+      typeof item.description === "string" ? item.description : null;
+    const repoUrl = typeof item.repoUrl === "string" ? item.repoUrl : null;
+    const demoUrl = typeof item.demoUrl === "string" ? item.demoUrl : null;
+    const targetDate = isValidDateString(item.targetDate)
+      ? item.targetDate
+      : null;
+
+    const notes = Array.isArray(item.notes)
+      ? item.notes
+          .filter(
+            (n): n is CodingProject["notes"] extends (infer U)[] | undefined ? U : never =>
+              isRecord(n) &&
+              typeof n.id === "string" &&
+              typeof n.projectId === "string" &&
+              isValidDateString(n.date) &&
+              typeof n.content === "string" &&
+              typeof n.createdAt === "string"
+          )
+      : [];
+
+    const clampedProgress = Math.min(100, Math.max(0, Math.round(item.progress)));
+    const synced = syncStatusWithProgress(
+      item.status as ProjectStatus,
+      clampedProgress
+    );
+
+    valid.push({
+      id: item.id,
+      title: item.title,
+      description,
+      techStack: item.techStack,
+      status: synced.status,
+      progress: synced.progress,
+      repoUrl,
+      demoUrl,
+      targetDate,
+      notes,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    });
+  }
+
+  return valid.length > 0 ? valid : null;
+}
+
+export function parseStoredBugLogs(raw: unknown): BugLog[] | null {
+  if (!Array.isArray(raw)) return null;
+  if (raw.length === 0) return [];
+
+  const valid: BugLog[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    if (
+      typeof item.id !== "string" ||
+      !isValidDateString(item.date) ||
+      typeof item.title !== "string" ||
+      typeof item.errorMessage !== "string" ||
+      typeof item.rootCause !== "string" ||
+      typeof item.solution !== "string" ||
+      !Array.isArray(item.tags) ||
+      typeof item.createdAt !== "string" ||
+      typeof item.updatedAt !== "string"
+    ) {
+      continue;
+    }
+
+    valid.push({
+      id: item.id,
+      projectId: typeof item.projectId === "string" ? item.projectId : null,
+      date: item.date,
+      title: item.title,
+      errorMessage: item.errorMessage,
+      rootCause: item.rootCause,
+      solution: item.solution,
+      codeLanguage:
+        typeof item.codeLanguage === "string" ? item.codeLanguage : null,
+      codeSnippet:
+        typeof item.codeSnippet === "string" ? item.codeSnippet : null,
+      tags: item.tags.filter(isValidTag),
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    });
+  }
+
+  return valid.length > 0 ? valid : null;
+}
+
+export function parseStoredTags(raw: unknown): Tag[] | null {
+  if (!Array.isArray(raw)) return null;
+  const valid = raw.filter(isValidTag);
+  return valid.length > 0 ? valid : null;
+}
+
+export function deriveStatusFromProgress(progress: number): ProjectStatus {
+  if (progress >= 100) return "COMPLETED";
+  if (progress <= 0) return "NOT_STARTED";
+  return "IN_PROGRESS";
+}
+
+export function syncProgressFromStatus(
+  status: ProjectStatus,
+  currentProgress: number
+): number {
+  const safe = Math.min(100, Math.max(0, Math.round(currentProgress)));
+  if (status === "COMPLETED") return 100;
+  if (status === "NOT_STARTED") return 0;
+  return safe === 0 || safe === 100 ? 25 : safe;
+}
+
+export function syncStatusWithProgress(
+  status: ProjectStatus,
+  progress: number
+): { status: ProjectStatus; progress: number } {
+  const safe = Math.min(100, Math.max(0, Math.round(progress)));
+  if (status === "COMPLETED") return { status: "COMPLETED", progress: 100 };
+  if (status === "NOT_STARTED") return { status: "NOT_STARTED", progress: 0 };
+  return {
+    status: "IN_PROGRESS",
+    progress: safe === 0 || safe === 100 ? 25 : safe,
+  };
+}
+
+export function createDefaultProjects(
+  today: string = getTodayDateString()
+): CodingProject[] {
   const now = new Date().toISOString();
 
   return [
@@ -101,8 +286,9 @@ export function createDefaultProjects(): CodingProject[] {
   ];
 }
 
-export function createDefaultBugLogs(): BugLog[] {
-  const today = getTodayDateString();
+export function createDefaultBugLogs(
+  today: string = getTodayDateString()
+): BugLog[] {
   const now = new Date().toISOString();
 
   return [
@@ -162,7 +348,7 @@ export function createDefaultBugLogs(): BugLog[] {
 }
 
 export function formatDisplayDate(dateStr: string): string {
-  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  if (!isValidDateString(dateStr)) return dateStr;
   const [year, month, day] = dateStr.split("-").map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
   return new Intl.DateTimeFormat("id-ID", {

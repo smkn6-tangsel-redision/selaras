@@ -98,8 +98,18 @@ export function GlobalSearchModal({
     const timer = window.setTimeout(() => {
       inputRef.current?.focus();
     }, 10);
-    return () => window.clearTimeout(timer);
-  }, [open]);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open, onClose]);
 
   const allItems = useMemo<SearchResultItem[]>(() => {
     if (!open) return [];
@@ -109,46 +119,59 @@ export function GlobalSearchModal({
       (item) => !item.moduleKey || enabledModules[item.moduleKey]
     );
 
-    const projectItems: SearchResultItem[] = summary.codingProgress.activeProjects.map(
-      (p) => ({
-        id: `proj-${p.id}`,
-        title: p.title,
-        subtitle: `${p.progress}% · ${p.techStack.join(", ")}`,
-        category: "Proyek Koding",
-        href: "/coding",
+    const projectItems: SearchResultItem[] = enabledModules.coding
+      ? summary.codingProgress.activeProjects.map((p) => ({
+          id: `proj-${p.id}`,
+          title: p.title,
+          subtitle: `${p.progress}% · ${p.techStack.join(", ")}`,
+          category: "Proyek Koding",
+          href: "/coding",
+        }))
+      : [];
+
+    const focusItems: SearchResultItem[] = enabledModules.selfGrowth
+      ? summary.todayFocusItems.map((f) => ({
+          id: `focus-${f.id}`,
+          title: f.text,
+          subtitle: f.isDone ? "Selesai hari ini" : "Fokus 5-in-1 hari ini",
+          category: "Fokus Hari Ini",
+          href: "/self-growth",
+        }))
+      : [];
+
+    const noteItems: SearchResultItem[] = summary.recentNotes
+      .filter((n) => {
+        if (n.source === "coding") return enabledModules.coding;
+        if (n.source === "mindfulness") return enabledModules.mindfulness;
+        if (n.source === "habits") return enabledModules.habits;
+        return enabledModules.selfGrowth || enabledModules.professional;
       })
-    );
+      .map((n, idx) => ({
+        id: `note-${idx}-${n.date}`,
+        title: n.title,
+        subtitle: `${HEATMAP_LABELS[n.source]} · ${n.date}`,
+        category: "Catatan Terbaru",
+        href:
+          n.source === "coding"
+            ? "/coding"
+            : n.source === "mindfulness"
+              ? "/mindfulness"
+              : n.source === "habits"
+                ? "/habits"
+                : enabledModules.selfGrowth
+                  ? "/self-growth"
+                  : "/professional",
+      }));
 
-    const focusItems: SearchResultItem[] = summary.todayFocusItems.map((f) => ({
-      id: `focus-${f.id}`,
-      title: f.text,
-      subtitle: f.isDone ? "Selesai hari ini" : "Fokus 5-in-1 hari ini",
-      category: "Fokus Hari Ini",
-      href: "/self-growth",
-    }));
-
-    const noteItems: SearchResultItem[] = summary.recentNotes.map((n, idx) => ({
-      id: `note-${idx}-${n.date}`,
-      title: n.title,
-      subtitle: `${HEATMAP_LABELS[n.source]} · ${n.date}`,
-      category: "Catatan Terbaru",
-      href:
-        n.source === "coding"
-          ? "/coding"
-          : n.source === "mindfulness"
-            ? "/mindfulness"
-            : n.source === "habits"
-              ? "/habits"
-              : "/self-growth",
-    }));
-
-    const traitItems: SearchResultItem[] = CHARACTER_TRAITS.map((t) => ({
-      id: `trait-${t.key}`,
-      title: t.label,
-      subtitle: `Nilai karakter · Skor terbaru ${summary.latestCharacterSnapshot?.scores[t.key] ?? "-"}/10`,
-      category: "Nilai Karakter",
-      href: "/character",
-    }));
+    const traitItems: SearchResultItem[] = enabledModules.character
+      ? CHARACTER_TRAITS.map((t) => ({
+          id: `trait-${t.key}`,
+          title: t.label,
+          subtitle: `Nilai karakter · Skor terbaru ${summary.latestCharacterSnapshot?.scores[t.key] ?? "-"}/10`,
+          category: "Nilai Karakter",
+          href: "/character",
+        }))
+      : [];
 
     return [
       ...pages,

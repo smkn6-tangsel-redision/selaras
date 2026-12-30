@@ -10,6 +10,7 @@
 // =============================================================================
 
 import { cookies } from 'next/headers'
+import { auth } from '@/auth'
 import { apiError } from '@/lib/api-response'
 
 export const DEMO_USER_ID = 'demo-user-selaras'
@@ -22,16 +23,18 @@ export interface SessionInfo {
 
 /**
  * Mengambil session user aktif dari server.
- * Saat Auth.js sudah dipasang, ganti blok TODO di bawah dengan `await auth()`.
+ * Urutan: Auth.js session terlebih dahulu, lalu fallback Demo Mode eksplisit.
  */
 export async function getSessionInfo(): Promise<SessionInfo | null> {
-  // TODO (setelah install next-auth / Auth.js):
-  // const session = await auth()
-  // if (session?.user?.id) {
-  //   return { userId: session.user.id, isGuest: Boolean(session.user.isGuest) }
-  // }
+  const session = await auth()
+  if (session?.user?.id) {
+    return {
+      userId: session.user.id,
+      isGuest: Boolean(session.user.isGuest),
+    }
+  }
 
-  // Mode Demo / Guest (eksplisit opt-in lewat env + cookie)
+  // Fallback ke Mode Demo / Guest hanya saat tidak ada session Auth.js
   if (process.env.ALLOW_DEMO_MODE === 'true') {
     const cookieStore = await cookies()
     if (cookieStore.get(DEMO_COOKIE_NAME)?.value === '1') {
@@ -44,7 +47,7 @@ export async function getSessionInfo(): Promise<SessionInfo | null> {
 
 /**
  * Guard untuk REST API Route Handlers.
- * Mengembalikan `{ session }` jika valid, atau `{ response }` (401) jika belum login.
+ * Mengembalikan `{ userId, isGuest }` jika valid, atau `{ errorResponse }` (401).
  */
 export async function requireUserId(): Promise<
   | { userId: string; isGuest: boolean; errorResponse: null }

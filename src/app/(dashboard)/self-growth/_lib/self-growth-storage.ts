@@ -75,12 +75,35 @@ const INDONESIAN_WEEKDAYS = [
   'Sabtu',
 ] as const
 
+function formatUtcDate(date: Date): DateString {
+  const year = date.getUTCFullYear()
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(date.getUTCDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function getIsoWeeksInYear(year: number): number {
+  // Tahun ISO memiliki 53 minggu jika 28 Desember berada di minggu ke-53
+  return getISOWeekKey(`${year}-12-28`).endsWith('-W53') ? 53 : 52
+}
+
 export function isValidDateString(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [y, m, d] = value.split('-').map(Number)
+  const utc = new Date(Date.UTC(y, m - 1, d))
+  return (
+    utc.getUTCFullYear() === y &&
+    utc.getUTCMonth() === m - 1 &&
+    utc.getUTCDate() === d
+  )
 }
 
 export function isValidWeekKey(value: string): boolean {
-  return /^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/.test(value)
+  const match = /^(\d{4})-W(0[1-9]|[1-4]\d|5[0-3])$/.exec(value)
+  if (!match) return false
+  const year = Number(match[1])
+  const week = Number(match[2])
+  return week <= getIsoWeeksInYear(year)
 }
 
 export function isValidMonthKey(value: string): boolean {
@@ -122,7 +145,7 @@ export function getISOWeekStartDate(weekKey: PeriodKey): DateString | null {
   const targetMonday = new Date(
     week1Monday.getTime() + (weekNo - 1) * 7 * 86_400_000
   )
-  return targetMonday.toISOString().slice(0, 10)
+  return formatUtcDate(targetMonday)
 }
 
 export function getISOWeekRange(
@@ -143,7 +166,7 @@ export function shiftMonthKey(monthKey: PeriodKey, deltaMonths: number): PeriodK
   if (!isValidMonthKey(monthKey)) return monthKey
   const [y, m] = monthKey.split('-').map(Number)
   const utc = new Date(Date.UTC(y, m - 1 + deltaMonths, 1))
-  return getMonthKey(utc.toISOString().slice(0, 10))
+  return getMonthKey(formatUtcDate(utc))
 }
 
 export function formatWeekRangeLabel(weekKey: PeriodKey): string {
@@ -282,6 +305,21 @@ function isPeriodicReflectionRecord(item: unknown): item is PeriodicReflection {
   )
 }
 
+function dedupeByKey<T extends { updatedAt: string }>(
+  items: T[],
+  getKey: (item: T) => string
+): T[] {
+  const map = new Map<string, T>()
+  for (const item of items) {
+    const key = getKey(item)
+    const prev = map.get(key)
+    if (!prev || item.updatedAt.localeCompare(prev.updatedAt) >= 0) {
+      map.set(key, item)
+    }
+  }
+  return Array.from(map.values())
+}
+
 export function readSelfGrowthStore(): SelfGrowthLocalStore {
   if (typeof window === 'undefined') return createEmptyStore()
   try {
@@ -291,13 +329,19 @@ export function readSelfGrowthStore(): SelfGrowthLocalStore {
     if (!parsed || typeof parsed !== 'object') return createEmptyStore()
     const obj = parsed as Record<string, unknown>
     const dailyLogs = Array.isArray(obj.dailyLogs)
-      ? obj.dailyLogs.filter(isDailyLogRecord).map((log) => ({
-          ...log,
-          focusItems: normalizeFocusItems(log.focusItems, log.id),
-        }))
+      ? dedupeByKey(
+          obj.dailyLogs.filter(isDailyLogRecord).map((log) => ({
+            ...log,
+            focusItems: normalizeFocusItems(log.focusItems, log.id),
+          })),
+          (log) => log.date
+        )
       : []
     const periodicReflections = Array.isArray(obj.periodicReflections)
-      ? obj.periodicReflections.filter(isPeriodicReflectionRecord)
+      ? dedupeByKey(
+          obj.periodicReflections.filter(isPeriodicReflectionRecord),
+          (r) => `${r.periodType}|${r.periodKey}`
+        )
       : []
     return { dailyLogs, periodicReflections }
   } catch {
@@ -305,12 +349,13 @@ export function readSelfGrowthStore(): SelfGrowthLocalStore {
   }
 }
 
-export function writeSelfGrowthStore(store: SelfGrowthLocalStore): void {
-  if (typeof window === 'undefined') return
+export function writeSelfGrowthStore(store: SelfGrowthLocalStore): boolean {
+  if (typeof window === 'undefined') return false
   try {
     window.localStorage.setItem(SELF_GROWTH_STORAGE_KEY, JSON.stringify(store))
+    return true
   } catch {
-    // Abaikan error kuota penuh atau private mode browser agar UI tetap responsif
+    return false
   }
 }
 

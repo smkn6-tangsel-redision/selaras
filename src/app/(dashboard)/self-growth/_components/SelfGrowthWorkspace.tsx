@@ -10,6 +10,8 @@ import { getISOWeekKey, getMonthKey, getTodayDateString } from '@/lib/dates'
 import {
   buildSampleSelfGrowthStore,
   countFilledDailySections,
+  createEmptyDailyDraft,
+  createEmptyPeriodicDraft,
   createEmptyStore,
   deleteDailyLogFromStore,
   deletePeriodicReflectionFromStore,
@@ -59,6 +61,7 @@ export function SelfGrowthWorkspace() {
   const [store, setStore] = useState<SelfGrowthLocalStore>(createEmptyStore)
   const [notice, setNotice] = useState<FeedbackNotice | null>(null)
   const [confirmClearAll, setConfirmClearAll] = useState(false)
+  const [confirmLoadSample, setConfirmLoadSample] = useState(false)
 
   useEffect(() => {
     const todayStr = getTodayDateString()
@@ -93,14 +96,14 @@ export function SelfGrowthWorkspace() {
     }
   }, [])
 
-  function flushPendingWrite(nextStore?: SelfGrowthLocalStore) {
+  function flushPendingWrite(nextStore?: SelfGrowthLocalStore): boolean {
     if (persistTimerRef.current) {
       clearTimeout(persistTimerRef.current)
       persistTimerRef.current = null
     }
     const targetStore = nextStore ?? latestStoreRef.current
     latestStoreRef.current = targetStore
-    writeSelfGrowthStore(targetStore)
+    return writeSelfGrowthStore(targetStore)
   }
 
   function scheduleWrite(nextStore: SelfGrowthLocalStore) {
@@ -109,8 +112,14 @@ export function SelfGrowthWorkspace() {
       clearTimeout(persistTimerRef.current)
     }
     persistTimerRef.current = setTimeout(() => {
-      writeSelfGrowthStore(latestStoreRef.current)
+      const ok = writeSelfGrowthStore(latestStoreRef.current)
       persistTimerRef.current = null
+      if (!ok) {
+        setNotice({
+          tone: 'info',
+          text: 'Gagal menyimpan otomatis ke browser (penyimpanan penuh atau dibatasi).',
+        })
+      }
     }, 250)
   }
 
@@ -164,6 +173,7 @@ export function SelfGrowthWorkspace() {
     flushPendingWrite()
     setActiveTab(nextTab)
     setConfirmClearAll(false)
+    setConfirmLoadSample(false)
     setNotice(null)
   }
 
@@ -172,25 +182,43 @@ export function SelfGrowthWorkspace() {
     flushPendingWrite()
     setSelectedDate(nextDate)
     setConfirmClearAll(false)
+    setConfirmLoadSample(false)
     setNotice(null)
     topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
   function handleUpdateDailyDraft(
     date: DateString,
-    input: DailyDraftInput,
+    updater: (prev: DailyDraftInput) => DailyDraftInput,
     immediate: boolean
   ) {
+    const existing = getDailyLogByDate(latestStoreRef.current, date)
+    const prevDraft: DailyDraftInput = existing
+      ? {
+          morningPages: existing.morningPages,
+          futureSelfVisualization: existing.futureSelfVisualization,
+          focusItems: existing.focusItems,
+          emotionReflection: existing.emotionReflection,
+          gratitudeClosing: existing.gratitudeClosing,
+        }
+      : createEmptyDailyDraft(date)
+    const nextInput = updater(prevDraft)
     const nowIso = new Date().toISOString()
     const nextStore = upsertDailyLogInStore(
       latestStoreRef.current,
       date,
-      input,
+      nextInput,
       nowIso
     )
     setStore(nextStore)
     if (immediate) {
-      flushPendingWrite(nextStore)
+      const saved = flushPendingWrite(nextStore)
+      if (!saved) {
+        setNotice({
+          tone: 'info',
+          text: 'Gagal menyimpan perubahan ke browser (penyimpanan penuh atau dibatasi).',
+        })
+      }
     } else {
       scheduleWrite(nextStore)
     }
@@ -202,10 +230,12 @@ export function SelfGrowthWorkspace() {
       if (hadExisting) {
         const nextStore = deleteDailyLogFromStore(latestStoreRef.current, date)
         setStore(nextStore)
-        flushPendingWrite(nextStore)
+        const saved = flushPendingWrite(nextStore)
         setNotice({
           tone: 'info',
-          text: `Catatan 5-in-1 tanggal ${formatDateShort(date)} dikosongkan.`,
+          text: saved
+            ? `Catatan 5-in-1 tanggal ${formatDateShort(date)} dikosongkan.`
+            : 'Catatan dikosongkan di tampilan, tetapi gagal memperbarui penyimpanan browser.',
         })
       } else {
         setNotice({
@@ -224,20 +254,29 @@ export function SelfGrowthWorkspace() {
       nowIso
     )
     setStore(nextStore)
-    flushPendingWrite(nextStore)
-    setNotice({
-      tone: 'success',
-      text: `Jurnal 5-in-1 untuk ${formatDateShort(date)} berhasil disimpan.`,
-    })
+    const saved = flushPendingWrite(nextStore)
+    setNotice(
+      saved
+        ? {
+            tone: 'success',
+            text: `Jurnal 5-in-1 untuk ${formatDateShort(date)} berhasil disimpan.`,
+          }
+        : {
+            tone: 'info',
+            text: 'Gagal menyimpan ke browser (penyimpanan penuh atau dibatasi). Perubahan hanya ada di sesi ini.',
+          }
+    )
   }
 
   function handleDeleteDailyDate(date: DateString) {
     const nextStore = deleteDailyLogFromStore(latestStoreRef.current, date)
     setStore(nextStore)
-    flushPendingWrite(nextStore)
+    const saved = flushPendingWrite(nextStore)
     setNotice({
       tone: 'info',
-      text: `Jurnal 5-in-1 tanggal ${formatDateShort(date)} telah dihapus.`,
+      text: saved
+        ? `Jurnal 5-in-1 tanggal ${formatDateShort(date)} telah dihapus.`
+        : 'Jurnal dihapus dari tampilan, tetapi gagal memperbarui penyimpanan browser.',
     })
   }
 
@@ -252,6 +291,7 @@ export function SelfGrowthWorkspace() {
       setSelectedMonthKey(nextKey)
     }
     setConfirmClearAll(false)
+    setConfirmLoadSample(false)
     setNotice(null)
     topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
@@ -259,20 +299,40 @@ export function SelfGrowthWorkspace() {
   function handleUpdatePeriodicDraft(
     periodType: ReflectionPeriodType,
     periodKey: PeriodKey,
-    input: PeriodicDraftInput,
+    updater: (prev: PeriodicDraftInput) => PeriodicDraftInput,
     immediate: boolean
   ) {
+    const existing = getPeriodicReflection(
+      latestStoreRef.current,
+      periodType,
+      periodKey
+    )
+    const prevDraft: PeriodicDraftInput = existing
+      ? {
+          growthSummary: existing.growthSummary,
+          emotionalLessons: existing.emotionalLessons,
+          skillProgress: existing.skillProgress,
+          nextPeriodTarget: existing.nextPeriodTarget,
+        }
+      : createEmptyPeriodicDraft()
+    const nextInput = updater(prevDraft)
     const nowIso = new Date().toISOString()
     const nextStore = upsertPeriodicReflectionInStore(
       latestStoreRef.current,
       periodType,
       periodKey,
-      input,
+      nextInput,
       nowIso
     )
     setStore(nextStore)
     if (immediate) {
-      flushPendingWrite(nextStore)
+      const saved = flushPendingWrite(nextStore)
+      if (!saved) {
+        setNotice({
+          tone: 'info',
+          text: 'Gagal menyimpan perubahan ke browser (penyimpanan penuh atau dibatasi).',
+        })
+      }
     } else {
       scheduleWrite(nextStore)
     }
@@ -297,10 +357,12 @@ export function SelfGrowthWorkspace() {
           periodKey
         )
         setStore(nextStore)
-        flushPendingWrite(nextStore)
+        const saved = flushPendingWrite(nextStore)
         setNotice({
           tone: 'info',
-          text: `${label} (${periodKey}) dikosongkan.`,
+          text: saved
+            ? `${label} (${periodKey}) dikosongkan.`
+            : `${label} dikosongkan di tampilan, tetapi gagal memperbarui penyimpanan browser.`,
         })
       } else {
         setNotice({
@@ -320,11 +382,18 @@ export function SelfGrowthWorkspace() {
       nowIso
     )
     setStore(nextStore)
-    flushPendingWrite(nextStore)
-    setNotice({
-      tone: 'success',
-      text: `${label} untuk periode ${periodKey} berhasil disimpan.`,
-    })
+    const saved = flushPendingWrite(nextStore)
+    setNotice(
+      saved
+        ? {
+            tone: 'success',
+            text: `${label} untuk periode ${periodKey} berhasil disimpan.`,
+          }
+        : {
+            tone: 'info',
+            text: 'Gagal menyimpan ke browser (penyimpanan penuh atau dibatasi). Perubahan hanya ada di sesi ini.',
+          }
+    )
   }
 
   function handleDeletePeriodic(
@@ -337,12 +406,14 @@ export function SelfGrowthWorkspace() {
       periodKey
     )
     setStore(nextStore)
-    flushPendingWrite(nextStore)
+    const saved = flushPendingWrite(nextStore)
     setNotice({
       tone: 'info',
-      text: `Arsip ${
-        periodType === 'WEEKLY' ? 'refleksi mingguan' : 'refleksi bulanan'
-      } (${periodKey}) telah dihapus.`,
+      text: saved
+        ? `Arsip ${
+            periodType === 'WEEKLY' ? 'refleksi mingguan' : 'refleksi bulanan'
+          } (${periodKey}) telah dihapus.`
+        : 'Arsip dihapus dari tampilan, tetapi gagal memperbarui penyimpanan browser.',
     })
   }
 
@@ -351,25 +422,36 @@ export function SelfGrowthWorkspace() {
     const nowIso = new Date().toISOString()
     const sampleStore = buildSampleSelfGrowthStore(todayStr, nowIso)
     setStore(sampleStore)
-    flushPendingWrite(sampleStore)
+    const saved = flushPendingWrite(sampleStore)
     setSelectedDate(todayStr)
     setSelectedWeekKey(getISOWeekKey(todayStr))
     setSelectedMonthKey(getMonthKey(todayStr))
     setConfirmClearAll(false)
-    setNotice({
-      tone: 'success',
-      text: 'Contoh data 7 hari 5-in-1 beserta refleksi mingguan & bulanan berhasil dimuat.',
-    })
+    setConfirmLoadSample(false)
+    setNotice(
+      saved
+        ? {
+            tone: 'success',
+            text: 'Contoh data 7 hari 5-in-1 beserta refleksi mingguan & bulanan berhasil dimuat.',
+          }
+        : {
+            tone: 'info',
+            text: 'Contoh data dimuat sementara, tetapi gagal disimpan ke browser (penyimpanan penuh atau dibatasi).',
+          }
+    )
   }
 
   function handleClearAllData() {
     const empty = createEmptyStore()
     setStore(empty)
-    flushPendingWrite(empty)
+    const saved = flushPendingWrite(empty)
     setConfirmClearAll(false)
+    setConfirmLoadSample(false)
     setNotice({
       tone: 'info',
-      text: 'Seluruh data lokal pengembangan diri berhasil dikosongkan.',
+      text: saved
+        ? 'Seluruh data lokal pengembangan diri berhasil dikosongkan.'
+        : 'Data dikosongkan di tampilan, tetapi gagal memperbarui penyimpanan browser.',
     })
   }
 
@@ -381,11 +463,7 @@ export function SelfGrowthWorkspace() {
     store.dailyLogs.length + store.periodicReflections.length
 
   return (
-    <div
-      ref={topAnchorRef}
-      className="min-h-screen bg-stone-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100"
-    >
-      <div className="mx-auto w-full max-w-5xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+    <div ref={topAnchorRef} className="space-y-6">
         {/* Header Modul */}
         <header className="rounded-2xl border border-stone-200/90 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -616,13 +694,35 @@ export function SelfGrowthWorkspace() {
           <div className="flex flex-wrap items-center gap-2">
             {totalEntriesCount > 0 && (
               <>
-                <button
-                  type="button"
-                  onClick={handleLoadSampleData}
-                  className="rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  Muat Contoh Data Demo
-                </button>
+                {confirmLoadSample ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleLoadSampleData}
+                      className="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-700"
+                    >
+                      Timpa dengan Demo?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmLoadSample(false)}
+                      className="rounded-lg border border-stone-200 px-2 py-1 text-xs text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmClearAll(false)
+                      setConfirmLoadSample(true)
+                    }}
+                    className="rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                  >
+                    Muat Contoh Data Demo
+                  </button>
+                )}
                 {confirmClearAll ? (
                   <div className="flex items-center gap-1.5">
                     <button
@@ -643,7 +743,10 @@ export function SelfGrowthWorkspace() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setConfirmClearAll(true)}
+                    onClick={() => {
+                      setConfirmLoadSample(false)
+                      setConfirmClearAll(true)
+                    }}
                     className="rounded-lg px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
                   >
                     Kosongkan Data Lokal
@@ -653,7 +756,6 @@ export function SelfGrowthWorkspace() {
             )}
           </div>
         </footer>
-      </div>
     </div>
   )
 }

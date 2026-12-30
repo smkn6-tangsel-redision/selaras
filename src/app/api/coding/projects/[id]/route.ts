@@ -5,6 +5,7 @@
 // =============================================================================
 
 import { z } from 'zod'
+import { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { requireUserId } from '@/lib/auth'
 import { apiError, ok } from '@/lib/api-response'
@@ -25,7 +26,10 @@ export async function GET(_request: Request, { params }: RouteContext) {
     const project = await prisma.codingProject.findFirst({
       where: { id, userId }, // Isolasi kepemilikan data
       include: {
-        notes: { orderBy: { date: 'desc' } },
+        notes: {
+          where: { userId },
+          orderBy: { date: 'desc' },
+        },
       },
     })
 
@@ -70,16 +74,8 @@ export async function PATCH(request: Request, { params }: RouteContext) {
   }
 
   try {
-    // Pastikan proyek ada dan milik userId yang sedang login
-    const existing = await prisma.codingProject.findFirst({
-      where: { id, userId },
-      select: { id: true },
-    })
-
-    if (!existing) return apiError.notFound('Proyek tidak ditemukan.')
-
     const updated = await prisma.codingProject.update({
-      where: { id: existing.id },
+      where: { id, userId },
       data: parsed.data,
     })
 
@@ -92,6 +88,9 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       'Proyek berhasil diperbarui.'
     )
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return apiError.notFound('Proyek tidak ditemukan.')
+    }
     console.error('[PATCH /api/coding/projects/[id]]', error)
     return apiError.internal()
   }
@@ -105,19 +104,16 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
   if (!id.trim()) return apiError.badRequest('ID proyek wajib diisi.')
 
   try {
-    const existing = await prisma.codingProject.findFirst({
+    const deleted = await prisma.codingProject.delete({
       where: { id, userId },
       select: { id: true },
     })
 
-    if (!existing) return apiError.notFound('Proyek tidak ditemukan.')
-
-    await prisma.codingProject.delete({
-      where: { id: existing.id },
-    })
-
-    return ok({ id: existing.id }, 'Proyek berhasil dihapus.')
+    return ok({ id: deleted.id }, 'Proyek berhasil dihapus.')
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return apiError.notFound('Proyek tidak ditemukan.')
+    }
     console.error('[DELETE /api/coding/projects/[id]]', error)
     return apiError.internal()
   }

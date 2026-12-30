@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { addDays, getTodayDateString } from "@/lib/dates";
 import {
   MOOD_OPTIONS,
@@ -18,11 +18,16 @@ import {
   createDefaultAchievements,
   createDefaultCompass,
   createDefaultDailyLogs,
+  createEmptyCompass,
   formatAchievementAsCvBullet,
   formatAchievementsForCv,
   formatDisplayDate,
   generateId,
   isSafeHttpUrl,
+  isValidDateString,
+  parseStoredAchievements,
+  parseStoredCompass,
+  parseStoredDailyLogs,
 } from "./data";
 
 type ActiveTab = "compass" | "daily" | "portfolio";
@@ -48,10 +53,10 @@ interface AchievementFormState {
   link: string;
 }
 
-function createEmptyDailyLogForm(): DailyLogFormState {
+function createEmptyDailyLogForm(defaultDate = ""): DailyLogFormState {
   return {
     id: null,
-    date: getTodayDateString(),
+    date: defaultDate,
     energyLevel: 3,
     mood: "GOOD",
     learnedToday: "",
@@ -61,12 +66,12 @@ function createEmptyDailyLogForm(): DailyLogFormState {
   };
 }
 
-function createEmptyAchievementForm(): AchievementFormState {
+function createEmptyAchievementForm(defaultDate = ""): AchievementFormState {
   return {
     id: null,
     title: "",
     roleOrContext: "",
-    date: getTodayDateString(),
+    date: defaultDate,
     skillsInput: "",
     measurableResult: "",
     link: "",
@@ -77,21 +82,44 @@ export default function ProfessionalPage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("compass");
   const [hydrated, setHydrated] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [today, setToday] = useState("");
 
-  // State utama (struktur siap disambungkan ke API /api/professional/*)
+  const dirtyCompassRef = useRef(false);
+  const dirtyDailyLogsRef = useRef(false);
+  const dirtyAchievementsRef = useRef(false);
+  const lastTodayRef = useRef("");
+
+  // State utama (diisi setelah mount di useEffect agar aman prerender)
   const [compass, setCompass] = useState<ProfessionalCompass>(() =>
-    createDefaultCompass()
+    createEmptyCompass()
   );
-  const [dailyLogs, setDailyLogs] = useState<ProfessionalDailyLog[]>(() =>
-    createDefaultDailyLogs()
-  );
-  const [achievements, setAchievements] = useState<PortfolioAchievement[]>(() =>
-    createDefaultAchievements()
-  );
+  const [dailyLogs, setDailyLogs] = useState<ProfessionalDailyLog[]>([]);
+  const [achievements, setAchievements] = useState<PortfolioAchievement[]>([]);
+
+  const updateCompass = (
+    updater: React.SetStateAction<ProfessionalCompass>
+  ) => {
+    dirtyCompassRef.current = true;
+    setCompass(updater);
+  };
+
+  const updateDailyLogs = (
+    updater: React.SetStateAction<ProfessionalDailyLog[]>
+  ) => {
+    dirtyDailyLogsRef.current = true;
+    setDailyLogs(updater);
+  };
+
+  const updateAchievements = (
+    updater: React.SetStateAction<PortfolioAchievement[]>
+  ) => {
+    dirtyAchievementsRef.current = true;
+    setAchievements(updater);
+  };
 
   // Form state untuk Log Harian
   const [dailyForm, setDailyForm] = useState<DailyLogFormState>(() =>
-    createEmptyDailyLogForm()
+    createEmptyDailyLogForm("")
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [moodFilter, setMoodFilter] = useState<MoodLevel | "ALL">("ALL");
@@ -99,7 +127,7 @@ export default function ProfessionalPage() {
 
   // Form state untuk Portofolio & Pencapaian
   const [achievementForm, setAchievementForm] = useState<AchievementFormState>(
-    () => createEmptyAchievementForm()
+    () => createEmptyAchievementForm("")
   );
   const [portfolioSearch, setPortfolioSearch] = useState("");
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -112,45 +140,56 @@ export default function ProfessionalPage() {
       await Promise.resolve();
       if (cancelled) return;
 
+      const currentToday = getTodayDateString();
+      lastTodayRef.current = currentToday;
+      setToday(currentToday);
+      setDailyForm((prev) =>
+        prev.id || prev.date ? prev : { ...prev, date: currentToday }
+      );
+      setAchievementForm((prev) =>
+        prev.id || prev.date ? prev : { ...prev, date: currentToday }
+      );
+
+      let loadedCompass: ProfessionalCompass | null = null;
       try {
         const savedCompass = window.localStorage.getItem(STORAGE_KEYS.compass);
         if (savedCompass) {
-          const parsed = JSON.parse(savedCompass) as ProfessionalCompass;
-          if (parsed && typeof parsed.title === "string") {
-            setCompass({
-              ...parsed,
-              technicalSkills: [
-                parsed.technicalSkills?.[0] ?? "",
-                parsed.technicalSkills?.[1] ?? "",
-                parsed.technicalSkills?.[2] ?? "",
-              ],
-              workAttitudes: [
-                parsed.workAttitudes?.[0] ?? "",
-                parsed.workAttitudes?.[1] ?? "",
-                parsed.workAttitudes?.[2] ?? "",
-              ],
-            });
-          }
+          loadedCompass = parseStoredCompass(JSON.parse(savedCompass));
         }
+      } catch {
+        // Abaikan jika JSON compass rusak
+      }
+      setCompass(loadedCompass ?? createDefaultCompass(currentToday));
 
+      let loadedLogs: ProfessionalDailyLog[] | null = null;
+      try {
         const savedLogs = window.localStorage.getItem(STORAGE_KEYS.dailyLogs);
         if (savedLogs) {
-          const parsed = JSON.parse(savedLogs) as ProfessionalDailyLog[];
-          if (Array.isArray(parsed)) setDailyLogs(parsed);
+          loadedLogs = parseStoredDailyLogs(JSON.parse(savedLogs));
         }
+      } catch {
+        // Abaikan jika JSON daily logs rusak
+      }
+      setDailyLogs(loadedLogs ?? createDefaultDailyLogs(currentToday));
 
+      let loadedAchievements: PortfolioAchievement[] | null = null;
+      try {
         const savedAchievements = window.localStorage.getItem(
           STORAGE_KEYS.achievements
         );
         if (savedAchievements) {
-          const parsed = JSON.parse(savedAchievements) as PortfolioAchievement[];
-          if (Array.isArray(parsed)) setAchievements(parsed);
+          loadedAchievements = parseStoredAchievements(
+            JSON.parse(savedAchievements)
+          );
         }
       } catch {
-        // Abaikan jika JSON rusak dan gunakan data default
-      } finally {
-        if (!cancelled) setHydrated(true);
+        // Abaikan jika JSON achievements rusak
       }
+      setAchievements(
+        loadedAchievements ?? createDefaultAchievements(currentToday)
+      );
+
+      setHydrated(true);
     }
 
     void loadInitialData();
@@ -160,9 +199,43 @@ export default function ProfessionalPage() {
     };
   }, []);
 
-  // Simpan perubahan ke localStorage setelah proses hidrasi selesai
+  // Perbarui tanggal `today` jika tab dibiarkan terbuka melewati tengah malam WIB
   useEffect(() => {
-    if (!hydrated) return;
+    const syncToday = () => {
+      const current = getTodayDateString();
+      const prevToday = lastTodayRef.current;
+      if (current === prevToday) return;
+      lastTodayRef.current = current;
+      setToday(current);
+      setDailyForm((prev) =>
+        !prev.id && (!prev.date || prev.date === prevToday)
+          ? { ...prev, date: current }
+          : prev
+      );
+      setAchievementForm((prev) =>
+        !prev.id && (!prev.date || prev.date === prevToday)
+          ? { ...prev, date: current }
+          : prev
+      );
+    };
+
+    const interval = window.setInterval(syncToday, 60_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") syncToday();
+    };
+    window.addEventListener("focus", syncToday);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", syncToday);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, []);
+
+  // Simpan perubahan ke localStorage hanya setelah hidrasi dan ada aksi pengguna
+  useEffect(() => {
+    if (!hydrated || !dirtyCompassRef.current) return;
     try {
       window.localStorage.setItem(STORAGE_KEYS.compass, JSON.stringify(compass));
     } catch {
@@ -171,7 +244,7 @@ export default function ProfessionalPage() {
   }, [compass, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !dirtyDailyLogsRef.current) return;
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.dailyLogs,
@@ -183,7 +256,7 @@ export default function ProfessionalPage() {
   }, [dailyLogs, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !dirtyAchievementsRef.current) return;
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.achievements,
@@ -205,8 +278,8 @@ export default function ProfessionalPage() {
 
   // Kalkulasi progres kompas 30 hari
   const compassProgress = useMemo(
-    () => calculateCompassProgress(compass.startDate, compass.endDate),
-    [compass.startDate, compass.endDate]
+    () => calculateCompassProgress(compass.startDate, compass.endDate, today),
+    [compass.startDate, compass.endDate, today]
   );
 
   // Daftar bulan unik untuk filter log harian
@@ -215,13 +288,19 @@ export default function ProfessionalPage() {
     return Array.from(months).sort((a, b) => b.localeCompare(a));
   }, [dailyLogs]);
 
+  // Reset filter bulan otomatis bila bulan terpilih sudah tidak ada
+  const activeMonthFilter =
+    monthFilter !== "ALL" && availableMonths.includes(monthFilter)
+      ? monthFilter
+      : "ALL";
+
   // Filter & urutkan log harian
   const filteredDailyLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return [...dailyLogs]
       .filter((log) => {
         if (moodFilter !== "ALL" && log.mood !== moodFilter) return false;
-        if (monthFilter !== "ALL" && !log.date.startsWith(monthFilter))
+        if (activeMonthFilter !== "ALL" && !log.date.startsWith(activeMonthFilter))
           return false;
         if (!q) return true;
         return [
@@ -233,7 +312,7 @@ export default function ProfessionalPage() {
         ].some((field) => field.toLowerCase().includes(q));
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [dailyLogs, searchQuery, moodFilter, monthFilter]);
+  }, [dailyLogs, searchQuery, moodFilter, activeMonthFilter]);
 
   // Filter & urutkan pencapaian portofolio
   const filteredAchievements = useMemo(() => {
@@ -254,7 +333,7 @@ export default function ProfessionalPage() {
 
   // === Handlers: Kompas 30 Hari ===
   const handleCompassSkillChange = (index: number, value: string) => {
-    setCompass((prev) => {
+    updateCompass((prev) => {
       const next = [...prev.technicalSkills];
       next[index] = value;
       return { ...prev, technicalSkills: next, updatedAt: new Date().toISOString() };
@@ -262,7 +341,7 @@ export default function ProfessionalPage() {
   };
 
   const handleCompassAttitudeChange = (index: number, value: string) => {
-    setCompass((prev) => {
+    updateCompass((prev) => {
       const next = [...prev.workAttitudes];
       next[index] = value;
       return { ...prev, workAttitudes: next, updatedAt: new Date().toISOString() };
@@ -270,8 +349,8 @@ export default function ProfessionalPage() {
   };
 
   const handleCompassStartDateChange = (newStart: string) => {
-    if (!newStart) return;
-    setCompass((prev) => ({
+    if (!isValidDateString(newStart)) return;
+    updateCompass((prev) => ({
       ...prev,
       startDate: newStart,
       endDate: addDays(newStart, 29),
@@ -281,7 +360,7 @@ export default function ProfessionalPage() {
 
   const handleSaveCompass = (e: React.FormEvent) => {
     e.preventDefault();
-    setCompass((prev) => ({ ...prev, updatedAt: new Date().toISOString() }));
+    updateCompass((prev) => ({ ...prev, updatedAt: new Date().toISOString() }));
     showToast("Kompas 30 Hari berhasil disimpan.");
   };
 
@@ -298,15 +377,31 @@ export default function ProfessionalPage() {
       return;
     }
 
+    const logDate = dailyForm.date || today || getTodayDateString();
+    if (!isValidDateString(logDate)) {
+      showToast("Format tanggal log harian tidak valid.");
+      return;
+    }
+
     const now = new Date().toISOString();
 
     if (dailyForm.id) {
-      setDailyLogs((prev) =>
+      const conflict = dailyLogs.find(
+        (log) => log.date === logDate && log.id !== dailyForm.id
+      );
+      if (conflict) {
+        showToast(
+          "Sudah ada log harian pada tanggal tersebut. Pilih tanggal lain atau edit entri itu."
+        );
+        return;
+      }
+
+      updateDailyLogs((prev) =>
         prev.map((log) =>
           log.id === dailyForm.id
             ? {
                 ...log,
-                date: dailyForm.date,
+                date: logDate,
                 energyLevel: dailyForm.energyLevel,
                 mood: dailyForm.mood,
                 learnedToday: dailyForm.learnedToday.trim(),
@@ -320,23 +415,44 @@ export default function ProfessionalPage() {
       );
       showToast("Log harian berhasil diperbarui.");
     } else {
-      const newLog: ProfessionalDailyLog = {
-        id: generateId("prof-log"),
-        date: dailyForm.date,
-        energyLevel: dailyForm.energyLevel,
-        mood: dailyForm.mood,
-        learnedToday: dailyForm.learnedToday.trim(),
-        smallWin: dailyForm.smallWin.trim(),
-        hardMoment: dailyForm.hardMoment.trim(),
-        improvementTomorrow: dailyForm.improvementTomorrow.trim(),
-        createdAt: now,
-        updatedAt: now,
-      };
-      setDailyLogs((prev) => [newLog, ...prev]);
-      showToast("Log harian berhasil disimpan.");
+      const existingOnDate = dailyLogs.find((log) => log.date === logDate);
+      if (existingOnDate) {
+        updateDailyLogs((prev) =>
+          prev.map((log) =>
+            log.id === existingOnDate.id
+              ? {
+                  ...log,
+                  energyLevel: dailyForm.energyLevel,
+                  mood: dailyForm.mood,
+                  learnedToday: dailyForm.learnedToday.trim(),
+                  smallWin: dailyForm.smallWin.trim(),
+                  hardMoment: dailyForm.hardMoment.trim(),
+                  improvementTomorrow: dailyForm.improvementTomorrow.trim(),
+                  updatedAt: now,
+                }
+              : log
+          )
+        );
+        showToast("Log harian pada tanggal ini diperbarui.");
+      } else {
+        const newLog: ProfessionalDailyLog = {
+          id: generateId("prof-log"),
+          date: logDate,
+          energyLevel: dailyForm.energyLevel,
+          mood: dailyForm.mood,
+          learnedToday: dailyForm.learnedToday.trim(),
+          smallWin: dailyForm.smallWin.trim(),
+          hardMoment: dailyForm.hardMoment.trim(),
+          improvementTomorrow: dailyForm.improvementTomorrow.trim(),
+          createdAt: now,
+          updatedAt: now,
+        };
+        updateDailyLogs((prev) => [newLog, ...prev]);
+        showToast("Log harian berhasil disimpan.");
+      }
     }
 
-    setDailyForm(createEmptyDailyLogForm());
+    setDailyForm(createEmptyDailyLogForm(today || getTodayDateString()));
   };
 
   const handleEditDailyLog = (log: ProfessionalDailyLog) => {
@@ -354,8 +470,17 @@ export default function ProfessionalPage() {
   };
 
   const handleDeleteDailyLog = (id: string) => {
-    setDailyLogs((prev) => prev.filter((log) => log.id !== id));
-    if (dailyForm.id === id) setDailyForm(createEmptyDailyLogForm());
+    const nextLogs = dailyLogs.filter((log) => log.id !== id);
+    updateDailyLogs(nextLogs);
+    if (
+      monthFilter !== "ALL" &&
+      !nextLogs.some((log) => log.date.startsWith(monthFilter))
+    ) {
+      setMonthFilter("ALL");
+    }
+    if (dailyForm.id === id) {
+      setDailyForm(createEmptyDailyLogForm(today || getTodayDateString()));
+    }
     showToast("Log harian dihapus.");
   };
 
@@ -366,6 +491,12 @@ export default function ProfessionalPage() {
 
     if (!achievementForm.title.trim() || !achievementForm.measurableResult.trim()) {
       showToast("Judul pencapaian dan hasil terukur wajib diisi.");
+      return;
+    }
+
+    const achDate = achievementForm.date || today || getTodayDateString();
+    if (!isValidDateString(achDate)) {
+      showToast("Format tanggal pencapaian tidak valid.");
       return;
     }
 
@@ -383,14 +514,14 @@ export default function ProfessionalPage() {
     const now = new Date().toISOString();
 
     if (achievementForm.id) {
-      setAchievements((prev) =>
+      updateAchievements((prev) =>
         prev.map((item) =>
           item.id === achievementForm.id
             ? {
                 ...item,
                 title: achievementForm.title.trim(),
                 roleOrContext: achievementForm.roleOrContext.trim() || null,
-                date: achievementForm.date,
+                date: achDate,
                 skillsUsed: parsedSkills,
                 measurableResult: achievementForm.measurableResult.trim(),
                 link: trimmedLink || null,
@@ -405,18 +536,20 @@ export default function ProfessionalPage() {
         id: generateId("ach"),
         title: achievementForm.title.trim(),
         roleOrContext: achievementForm.roleOrContext.trim() || null,
-        date: achievementForm.date,
+        date: achDate,
         skillsUsed: parsedSkills,
         measurableResult: achievementForm.measurableResult.trim(),
         link: trimmedLink || null,
         createdAt: now,
         updatedAt: now,
       };
-      setAchievements((prev) => [newItem, ...prev]);
+      updateAchievements((prev) => [newItem, ...prev]);
       showToast("Pencapaian ditambahkan ke portofolio.");
     }
 
-    setAchievementForm(createEmptyAchievementForm());
+    setAchievementForm(
+      createEmptyAchievementForm(today || getTodayDateString())
+    );
   };
 
   const handleEditAchievement = (item: PortfolioAchievement) => {
@@ -434,9 +567,11 @@ export default function ProfessionalPage() {
   };
 
   const handleDeleteAchievement = (id: string) => {
-    setAchievements((prev) => prev.filter((item) => item.id !== id));
+    updateAchievements((prev) => prev.filter((item) => item.id !== id));
     if (achievementForm.id === id) {
-      setAchievementForm(createEmptyAchievementForm());
+      setAchievementForm(
+        createEmptyAchievementForm(today || getTodayDateString())
+      );
     }
     showToast("Pencapaian dihapus.");
   };
@@ -451,9 +586,15 @@ export default function ProfessionalPage() {
         textarea.style.position = "fixed";
         textarea.style.opacity = "0";
         document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        document.body.removeChild(textarea);
+        try {
+          textarea.select();
+          const ok = document.execCommand("copy");
+          if (!ok) {
+            throw new Error("execCommand copy returned false");
+          }
+        } finally {
+          document.body.removeChild(textarea);
+        }
       }
       showToast(successMessage);
     } catch {
@@ -488,11 +629,11 @@ export default function ProfessionalPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `selaras-portofolio-${getTodayDateString()}.csv`;
+    link.download = `selaras-portofolio-${today || getTodayDateString()}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast("File CSV portofolio berhasil diunduh.");
   };
 
@@ -507,7 +648,7 @@ export default function ProfessionalPage() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-5 right-5 z-50 rounded-xl border border-stone-200 bg-stone-900 px-4 py-2.5 text-sm font-medium text-stone-50 shadow-lg dark:border-stone-700 dark:bg-stone-100 dark:text-stone-900"
+            className="fixed bottom-24 right-5 z-50 rounded-xl border border-stone-200 bg-stone-900 px-4 py-2.5 text-sm font-medium text-stone-50 shadow-lg dark:border-stone-700 dark:bg-stone-100 dark:text-stone-900 md:bottom-5"
           >
             {toast}
           </div>
@@ -594,7 +735,11 @@ export default function ProfessionalPage() {
                     type="text"
                     value={compass.title}
                     onChange={(e) =>
-                      setCompass((prev) => ({ ...prev, title: e.target.value }))
+                      updateCompass((prev) => ({
+                        ...prev,
+                        title: e.target.value,
+                        updatedAt: new Date().toISOString(),
+                      }))
                     }
                     placeholder="Contoh: Kompas 30 Hari — Adaptasi Peran Baru"
                     className="mt-1.5 w-full rounded-xl border border-stone-200 bg-stone-50/70 px-3.5 py-2.5 text-base font-medium text-stone-900 outline-none transition focus:border-stone-400 focus:bg-white dark:border-stone-700 dark:bg-stone-950/60 dark:text-stone-100 dark:focus:border-stone-500"
@@ -624,7 +769,7 @@ export default function ProfessionalPage() {
                       Target Selesai (30 Hari)
                     </span>
                     <div className="mt-1 rounded-xl border border-stone-200/70 bg-stone-100/70 px-3 py-2 text-sm text-stone-600 dark:border-stone-800 dark:bg-stone-800/50 dark:text-stone-300">
-                      {formatDisplayDate(compass.endDate)}
+                      {compass.endDate ? formatDisplayDate(compass.endDate) : "—"}
                     </div>
                   </div>
                 </div>
@@ -724,9 +869,10 @@ export default function ProfessionalPage() {
                     rows={4}
                     value={compass.initialFears}
                     onChange={(e) =>
-                      setCompass((prev) => ({
+                      updateCompass((prev) => ({
                         ...prev,
                         initialFears: e.target.value,
+                        updatedAt: new Date().toISOString(),
                       }))
                     }
                     placeholder="Apa hal yang paling membuatmu cemas di awal perjalanan 30 hari ini?"
@@ -750,9 +896,10 @@ export default function ProfessionalPage() {
                     rows={4}
                     value={compass.closingLetter ?? ""}
                     onChange={(e) =>
-                      setCompass((prev) => ({
+                      updateCompass((prev) => ({
                         ...prev,
                         closingLetter: e.target.value || null,
+                        updatedAt: new Date().toISOString(),
                       }))
                     }
                     placeholder="Tulis surat singkat yang jujur dan menenangkan untuk dirimu..."
@@ -800,7 +947,11 @@ export default function ProfessionalPage() {
                 {dailyForm.id && (
                   <button
                     type="button"
-                    onClick={() => setDailyForm(createEmptyDailyLogForm())}
+                    onClick={() =>
+                      setDailyForm(
+                        createEmptyDailyLogForm(today || getTodayDateString())
+                      )
+                    }
                     className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-100 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800"
                   >
                     Batal Edit
@@ -1024,7 +1175,7 @@ export default function ProfessionalPage() {
 
                 <select
                   aria-label="Filter berdasarkan bulan"
-                  value={monthFilter}
+                  value={activeMonthFilter}
                   onChange={(e) => setMonthFilter(e.target.value)}
                   className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-sm text-stone-800 outline-none focus:border-stone-400 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
                 >
@@ -1151,7 +1302,11 @@ export default function ProfessionalPage() {
                     type="button"
                     onClick={() => {
                       setLinkError(null);
-                      setAchievementForm(createEmptyAchievementForm());
+                      setAchievementForm(
+                        createEmptyAchievementForm(
+                          today || getTodayDateString()
+                        )
+                      );
                     }}
                     className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-100 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800"
                   >

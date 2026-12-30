@@ -150,7 +150,8 @@ export function createMockDashboardSummary(): DashboardSummary {
     codingProgress: {
       totalProjects: 4,
       completedProjects: 1,
-      averageProgressPercent: 68,
+      // Rata-rata dari 1 proyek selesai (100%) + 3 proyek aktif (75, 55, 20)
+      averageProgressPercent: 63,
       activeProjects: [
         {
           id: "proj-selaras-ui",
@@ -271,6 +272,69 @@ export function createMockDashboardSummary(): DashboardSummary {
   };
 }
 
+function isValidDateString(value: unknown): value is DateString {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const [y, m, d] = value.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidDashboardSummary(value: unknown): value is DashboardSummary {
+  if (!isPlainObject(value)) return false;
+  if (!isValidDateString(value.today)) return false;
+  if (!isPlainObject(value.todayProgress)) return false;
+  if (!isPlainObject(value.periodicTargets)) return false;
+
+  if (!isPlainObject(value.heatmaps)) return false;
+  const heatmapKeys: HeatmapModule[] = [
+    "combined",
+    "coding",
+    "mindfulness",
+    "habits",
+    "professional_selfgrowth",
+  ];
+  if (!heatmapKeys.every((k) => Array.isArray(value.heatmaps && (value.heatmaps as Record<string, unknown>)[k]))) {
+    return false;
+  }
+
+  if (!Array.isArray(value.moodStrip7Days)) return false;
+  if (!Array.isArray(value.batteryTrend14Days)) return false;
+  if (!Array.isArray(value.todayFocusItems)) return false;
+  if (!Array.isArray(value.recentNotes)) return false;
+
+  if (
+    !isPlainObject(value.codingProgress) ||
+    !Array.isArray(value.codingProgress.activeProjects)
+  ) {
+    return false;
+  }
+
+  return (
+    value.moodStrip7Days.every(
+      (item) => isPlainObject(item) && isValidDateString(item.date)
+    ) &&
+    value.batteryTrend14Days.every(
+      (item) => isPlainObject(item) && isValidDateString(item.date)
+    ) &&
+    value.recentNotes.every(
+      (item) => isPlainObject(item) && isValidDateString(item.date)
+    ) &&
+    value.codingProgress.activeProjects.every(
+      (item) => isPlainObject(item) && Array.isArray(item.techStack)
+    )
+  );
+}
+
 /**
  * Muat data Dashboard dari localStorage (jika sudah ada dari modul lain / uji coba)
  * atau fallback ke dummy data 30-90 hari. Struktur return mengikuti `DashboardSummary`
@@ -284,13 +348,13 @@ export function loadDashboardSummaryFromStorage(): {
     try {
       const raw = window.localStorage.getItem(DASHBOARD_STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as DashboardSummary;
-        if (parsed && parsed.today && parsed.heatmaps && parsed.todayProgress) {
+        const parsed: unknown = JSON.parse(raw);
+        if (isValidDashboardSummary(parsed)) {
           return { summary: parsed, source: "localStorage" };
         }
       }
     } catch {
-      // Abaikan JSON rusak dan gunakan data preview bawaan
+      // Abaikan JSON rusak / storage terbatas dan gunakan data preview bawaan
     }
   }
   return { summary: createMockDashboardSummary(), source: "preview" };
@@ -314,14 +378,43 @@ export function saveDashboardCheckIn({
   const today = getTodayDateString();
   const clampedBattery = Math.max(0, Math.min(100, Math.round(socialBattery)));
 
-  const updatedMoodStrip = summary.moodStrip7Days.map((item) =>
-    item.date === today ? { ...item, mood } : item
+  // Gulirkan jendela 7/14 hari ke `today` bila hari sudah berganti
+  const moodByDate = new Map(
+    summary.moodStrip7Days.map((item) => [item.date, item.mood])
   );
-  const updatedBatteryTrend = summary.batteryTrend14Days.map((pt) =>
-    pt.date === today
-      ? { ...pt, batteryLevel: clampedBattery, mood }
-      : pt
+  moodByDate.set(today, mood);
+  const updatedMoodStrip =
+    summary.today !== today || !summary.moodStrip7Days.some((i) => i.date === today)
+      ? getLastNDates(7, today).map((date) => ({
+          date,
+          mood: moodByDate.get(date) ?? null,
+        }))
+      : summary.moodStrip7Days.map((item) =>
+          item.date === today ? { ...item, mood } : item
+        );
+
+  const batteryByDate = new Map(
+    summary.batteryTrend14Days.map((pt) => [pt.date, pt])
   );
+  batteryByDate.set(today, {
+    date: today,
+    batteryLevel: clampedBattery,
+    mood,
+  });
+  const updatedBatteryTrend =
+    summary.today !== today ||
+    !summary.batteryTrend14Days.some((p) => p.date === today)
+      ? getLastNDates(14, today).map((date) => {
+          const existing = batteryByDate.get(date);
+          return existing
+            ? { ...existing, date }
+            : { date, batteryLevel: null, mood: null };
+        })
+      : summary.batteryTrend14Days.map((pt) =>
+          pt.date === today
+            ? { ...pt, batteryLevel: clampedBattery, mood }
+            : pt
+        );
 
   const updatedNotes = shortNote
     ? [
@@ -349,8 +442,12 @@ export function saveDashboardCheckIn({
   };
 
   if (typeof window !== "undefined") {
-    window.localStorage.setItem(DASHBOARD_STORAGE_KEY, JSON.stringify(next));
-    window.dispatchEvent(new Event(DASHBOARD_UPDATED_EVENT));
+    try {
+      window.localStorage.setItem(DASHBOARD_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new Event(DASHBOARD_UPDATED_EVENT));
+    } catch {
+      // Abaikan error storage terbatas / kuota penuh
+    }
   }
 
   return next;

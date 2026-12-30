@@ -33,8 +33,175 @@ export const MOOD_BADGE_STYLES: Record<MoodLevel, string> = {
     "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/60",
 };
 
-export function createDefaultCompass(): ProfessionalCompass {
-  const today = getTodayDateString();
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const VALID_MOODS = new Set<MoodLevel>([
+  "GREAT",
+  "GOOD",
+  "OKAY",
+  "LOW",
+  "DRAINED",
+]);
+
+export function isValidDateString(value: unknown): value is string {
+  if (typeof value !== "string" || !DATE_REGEX.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return (
+    utc.getUTCFullYear() === year &&
+    utc.getUTCMonth() === month - 1 &&
+    utc.getUTCDate() === day
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+export function createEmptyCompass(): ProfessionalCompass {
+  return {
+    id: "compass-initial-1",
+    title: "Kompas 30 Hari — Fondasi Kerja Tenang & Terukur",
+    startDate: "",
+    endDate: "",
+    isActive: true,
+    technicalSkills: ["", "", ""],
+    workAttitudes: ["", "", ""],
+    initialFears: "",
+    closingLetter: "",
+    createdAt: "",
+    updatedAt: "",
+  };
+}
+
+export function parseStoredCompass(raw: unknown): ProfessionalCompass | null {
+  if (!isRecord(raw)) return null;
+  if (
+    typeof raw.id !== "string" ||
+    typeof raw.title !== "string" ||
+    !isValidDateString(raw.startDate) ||
+    !isValidDateString(raw.endDate) ||
+    typeof raw.isActive !== "boolean" ||
+    typeof raw.initialFears !== "string" ||
+    typeof raw.createdAt !== "string" ||
+    typeof raw.updatedAt !== "string"
+  ) {
+    return null;
+  }
+
+  const techSkills = Array.isArray(raw.technicalSkills)
+    ? raw.technicalSkills
+    : [];
+  const attitudes = Array.isArray(raw.workAttitudes) ? raw.workAttitudes : [];
+
+  return {
+    id: raw.id,
+    title: raw.title,
+    startDate: raw.startDate,
+    endDate: raw.endDate,
+    isActive: raw.isActive,
+    technicalSkills: [
+      typeof techSkills[0] === "string" ? techSkills[0] : "",
+      typeof techSkills[1] === "string" ? techSkills[1] : "",
+      typeof techSkills[2] === "string" ? techSkills[2] : "",
+    ],
+    workAttitudes: [
+      typeof attitudes[0] === "string" ? attitudes[0] : "",
+      typeof attitudes[1] === "string" ? attitudes[1] : "",
+      typeof attitudes[2] === "string" ? attitudes[2] : "",
+    ],
+    initialFears: raw.initialFears,
+    closingLetter:
+      typeof raw.closingLetter === "string" ? raw.closingLetter : null,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+export function parseStoredDailyLogs(
+  raw: unknown
+): ProfessionalDailyLog[] | null {
+  if (!Array.isArray(raw)) return null;
+  if (raw.length === 0) return [];
+
+  const deduped = new Map<string, ProfessionalDailyLog>();
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    if (
+      typeof item.id !== "string" ||
+      !isValidDateString(item.date) ||
+      typeof item.energyLevel !== "number" ||
+      !Number.isFinite(item.energyLevel) ||
+      typeof item.mood !== "string" ||
+      !VALID_MOODS.has(item.mood as MoodLevel) ||
+      typeof item.learnedToday !== "string" ||
+      typeof item.smallWin !== "string" ||
+      typeof item.hardMoment !== "string" ||
+      typeof item.improvementTomorrow !== "string" ||
+      typeof item.createdAt !== "string" ||
+      typeof item.updatedAt !== "string"
+    ) {
+      continue;
+    }
+
+    deduped.set(item.date, {
+      id: item.id,
+      date: item.date,
+      energyLevel: Math.min(5, Math.max(1, Math.round(item.energyLevel))),
+      mood: item.mood as MoodLevel,
+      learnedToday: item.learnedToday,
+      smallWin: item.smallWin,
+      hardMoment: item.hardMoment,
+      improvementTomorrow: item.improvementTomorrow,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    });
+  }
+
+  return deduped.size > 0 ? Array.from(deduped.values()) : null;
+}
+
+export function parseStoredAchievements(
+  raw: unknown
+): PortfolioAchievement[] | null {
+  if (!Array.isArray(raw)) return null;
+  if (raw.length === 0) return [];
+
+  const valid: PortfolioAchievement[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    if (
+      typeof item.id !== "string" ||
+      typeof item.title !== "string" ||
+      !isValidDateString(item.date) ||
+      !Array.isArray(item.skillsUsed) ||
+      !item.skillsUsed.every((s) => typeof s === "string") ||
+      typeof item.measurableResult !== "string" ||
+      typeof item.createdAt !== "string" ||
+      typeof item.updatedAt !== "string"
+    ) {
+      continue;
+    }
+
+    valid.push({
+      id: item.id,
+      title: item.title,
+      roleOrContext:
+        typeof item.roleOrContext === "string" ? item.roleOrContext : null,
+      date: item.date,
+      skillsUsed: item.skillsUsed,
+      measurableResult: item.measurableResult,
+      link: typeof item.link === "string" ? item.link : null,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    });
+  }
+
+  return valid.length > 0 ? valid : null;
+}
+
+export function createDefaultCompass(
+  today: string = getTodayDateString()
+): ProfessionalCompass {
   const startDate = addDays(today, -6);
   const endDate = addDays(startDate, 29);
   const now = new Date().toISOString();
@@ -64,8 +231,9 @@ export function createDefaultCompass(): ProfessionalCompass {
   };
 }
 
-export function createDefaultDailyLogs(): ProfessionalDailyLog[] {
-  const today = getTodayDateString();
+export function createDefaultDailyLogs(
+  today: string = getTodayDateString()
+): ProfessionalDailyLog[] {
   const now = new Date().toISOString();
 
   return [
@@ -104,8 +272,9 @@ export function createDefaultDailyLogs(): ProfessionalDailyLog[] {
   ];
 }
 
-export function createDefaultAchievements(): PortfolioAchievement[] {
-  const today = getTodayDateString();
+export function createDefaultAchievements(
+  today: string = getTodayDateString()
+): PortfolioAchievement[] {
   const now = new Date().toISOString();
 
   return [
@@ -137,7 +306,7 @@ export function createDefaultAchievements(): PortfolioAchievement[] {
 }
 
 export function formatDisplayDate(dateStr: string): string {
-  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  if (!isValidDateString(dateStr)) return dateStr;
   const [year, month, day] = dateStr.split("-").map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
   return new Intl.DateTimeFormat("id-ID", {
@@ -149,7 +318,7 @@ export function formatDisplayDate(dateStr: string): string {
 }
 
 export function formatMonthYear(dateStr: string): string {
-  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  if (!isValidDateString(dateStr)) return dateStr;
   const [year, month, day] = dateStr.split("-").map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
   return new Intl.DateTimeFormat("id-ID", {
@@ -159,12 +328,23 @@ export function formatMonthYear(dateStr: string): string {
   }).format(date);
 }
 
-export function calculateCompassProgress(startDate: string, endDate: string): {
+export function calculateCompassProgress(
+  startDate: string,
+  endDate: string,
+  today: string = getTodayDateString()
+): {
   currentDay: number;
   totalDays: number;
   percent: number;
 } {
-  const today = getTodayDateString();
+  if (
+    !isValidDateString(startDate) ||
+    !isValidDateString(endDate) ||
+    !isValidDateString(today)
+  ) {
+    return { currentDay: 0, totalDays: 30, percent: 0 };
+  }
+
   const toUtcMs = (d: string) => {
     const [y, m, day] = d.split("-").map(Number);
     return Date.UTC(y, m - 1, day);
@@ -183,23 +363,27 @@ export function calculateCompassProgress(startDate: string, endDate: string): {
   return { currentDay, totalDays, percent };
 }
 
+function stripNewlines(value: string): string {
+  return value.replace(/\r\n|\r|\n/g, " ").trim();
+}
+
 export function formatAchievementAsCvBullet(item: PortfolioAchievement): string {
   const metaParts: string[] = [];
-  if (item.roleOrContext?.trim()) metaParts.push(item.roleOrContext.trim());
+  if (item.roleOrContext?.trim()) metaParts.push(stripNewlines(item.roleOrContext));
   if (item.date) metaParts.push(formatMonthYear(item.date));
 
+  const title = stripNewlines(item.title);
   const header =
-    metaParts.length > 0
-      ? `${item.title.trim()} (${metaParts.join(" · ")})`
-      : item.title.trim();
+    metaParts.length > 0 ? `${title} (${metaParts.join(" · ")})` : title;
 
+  const cleanSkills = item.skillsUsed.map(stripNewlines).filter(Boolean);
   const skills =
-    item.skillsUsed.length > 0
-      ? ` [Skill: ${item.skillsUsed.join(", ")}]`
-      : "";
+    cleanSkills.length > 0 ? ` [Skill: ${cleanSkills.join(", ")}]` : "";
 
-  const result = item.measurableResult.trim();
-  const linkPart = item.link?.trim() ? ` (${item.link.trim()})` : "";
+  const result = stripNewlines(item.measurableResult);
+  const trimmedLink = item.link ? stripNewlines(item.link) : "";
+  const linkPart =
+    trimmedLink && isSafeHttpUrl(trimmedLink) ? ` (${trimmedLink})` : "";
 
   return `• ${header} — ${result}${skills}${linkPart}`;
 }
@@ -209,9 +393,13 @@ export function formatAchievementsForCv(items: PortfolioAchievement[]): string {
 }
 
 function escapeCsvCell(raw: string): string {
-  const normalized = raw.replace(/\r?\n/g, " ").trim();
-  // Mencegah CSV formula injection di spreadsheet
-  const safe = /^[=+\-@]/.test(normalized) ? `'${normalized}` : normalized;
+  const normalized = raw.replace(/\r\n|\r|\n/g, " ");
+  const trimmed = normalized.trim();
+  // Mencegah CSV formula injection di spreadsheet (termasuk leading tab/CR)
+  const safe =
+    /^[=+\-@\t\r]/.test(normalized) || /^[=+\-@\t\r]/.test(trimmed)
+      ? `'${trimmed || normalized}`
+      : trimmed;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 

@@ -254,7 +254,7 @@ async function main() {
   for (const a of achievements) {
     await prisma.portfolioAchievement.upsert({
       where: { id: a.id },
-      update: {},
+      update: { date: a.date },
       create: { ...a, userId: DEMO_USER_ID },
     })
   }
@@ -383,7 +383,7 @@ async function main() {
   for (const p of projects) {
     await prisma.codingProject.upsert({
       where: { id: p.id },
-      update: {},
+      update: { targetDate: p.targetDate },
       create: { ...p, userId: DEMO_USER_ID },
     })
   }
@@ -401,15 +401,17 @@ async function main() {
   for (let i = 0; i < dates30.length; i++) {
     if (i % 4 === 1) continue // 22-23 hari aktif di Heatmap Koding
     const noteId = `demo-cnote-${i}`
+    const projectId = i % 3 === 0 ? 'demo-proj-portfolio' : 'demo-proj-selaras'
+    const content = codingNotes[i % codingNotes.length]
     await prisma.codingProjectNote.upsert({
       where: { id: noteId },
-      update: {},
+      update: { projectId, date: dates30[i], content },
       create: {
         id: noteId,
         userId: DEMO_USER_ID,
-        projectId: i % 3 === 0 ? 'demo-proj-portfolio' : 'demo-proj-selaras',
+        projectId,
         date: dates30[i],
-        content: codingNotes[i % codingNotes.length],
+        content,
       },
     })
   }
@@ -436,7 +438,7 @@ async function main() {
       rootCause: 'Menggunakan connection string berakhiran -pooler untuk Prisma CLI.',
       solution: 'Gunakan DATABASE_URL_UNPOOLED (direct connection) pada prisma.config.ts.',
       codeSnippet: `datasource: {\n  url: env('DATABASE_URL_UNPOOLED'),\n}`,
-      codeLanguage: 'ts',
+      codeLanguage: 'typescript',
       tags: ['Prisma', 'PostgreSQL'],
     },
     {
@@ -460,7 +462,7 @@ async function main() {
       rootCause: 'toISOString() mengonversi waktu lokal ke UTC.',
       solution: 'Gunakan Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).',
       codeSnippet: `new Intl.DateTimeFormat('en-CA', {\n  timeZone: 'Asia/Jakarta',\n}).format(new Date())`,
-      codeLanguage: 'ts',
+      codeLanguage: 'typescript',
       tags: ['TypeScript'],
     },
     {
@@ -472,7 +474,7 @@ async function main() {
       rootCause: 'Instance PrismaClient baru dibuat ulang setiap file disimpan.',
       solution: 'Simpan instance ke globalThis pada environment non-production.',
       codeSnippet: `export const prisma = globalForPrisma.prisma ?? createPrismaClient()`,
-      codeLanguage: 'ts',
+      codeLanguage: 'typescript',
       tags: ['Prisma', 'Next.js'],
     },
     {
@@ -496,7 +498,7 @@ async function main() {
       rootCause: 'Handler lupa memanggil guard session di baris paling awal.',
       solution: 'Buat helper requireUserId() yang langsung mengembalikan 401 jika kosong.',
       codeSnippet: `const session = await auth()\nif (!session?.user?.id) return unauthorized()`,
-      codeLanguage: 'ts',
+      codeLanguage: 'typescript',
       tags: ['Auth.js', 'Next.js'],
     },
   ]
@@ -505,7 +507,7 @@ async function main() {
     const { tags, ...bugData } = b
     await prisma.bugLog.upsert({
       where: { id: bugData.id },
-      update: {},
+      update: { date: bugData.date, codeLanguage: bugData.codeLanguage },
       create: { ...bugData, userId: DEMO_USER_ID },
     })
     for (const tagName of tags) {
@@ -520,16 +522,25 @@ async function main() {
   }
 
   // 5. Modul Habit & Battery Tracker
+  const sbEndDate = addDays(startDate, 29)
   await prisma.socialButterflyChallenge.upsert({
     where: { id: 'demo-sb-30d' },
-    update: { startDate, endDate: addDays(startDate, 29), isActive: true },
+    update: { startDate, endDate: sbEndDate, isActive: true },
     create: {
       id: 'demo-sb-30d',
       userId: DEMO_USER_ID,
       title: 'Social Butterfly 30 Hari',
       startDate,
-      endDate: addDays(startDate, 29),
+      endDate: sbEndDate,
       isActive: true,
+    },
+  })
+
+  // Bersihkan log di luar rentang 30 hari terbaru agar idempotent saat seed ulang beda hari
+  await prisma.socialButterflyLog.deleteMany({
+    where: {
+      challengeId: 'demo-sb-30d',
+      OR: [{ date: { lt: startDate } }, { date: { gt: sbEndDate } }],
     },
   })
 
@@ -551,16 +562,16 @@ async function main() {
   }
 
   const atomicHabits = [
-    { id: 'demo-hab-1', name: 'Baca dokumentasi 20 menit', category: 'Belajar', color: '#3b82f6', sortOrder: 1 },
-    { id: 'demo-hab-2', name: 'Minum air minimal 2L', category: 'Kesehatan', color: '#10b981', sortOrder: 2 },
-    { id: 'demo-hab-3', name: 'Jalan pagi / peregangan 15 menit', category: 'Energi', color: '#f59e0b', sortOrder: 3 },
-    { id: 'demo-hab-4', name: 'Tutup hari dengan 3 menit refleksi', category: 'Mindfulness', color: '#8b5cf6', sortOrder: 4 },
+    { id: 'demo-hab-1', name: 'Baca dokumentasi 20 menit', category: 'Belajar', color: 'sky', sortOrder: 1 },
+    { id: 'demo-hab-2', name: 'Minum air minimal 2L', category: 'Kesehatan', color: 'emerald', sortOrder: 2 },
+    { id: 'demo-hab-3', name: 'Jalan pagi / peregangan 15 menit', category: 'Energi', color: 'amber', sortOrder: 3 },
+    { id: 'demo-hab-4', name: 'Tutup hari dengan 3 menit refleksi', category: 'Mindfulness', color: 'indigo', sortOrder: 4 },
   ]
 
   for (const h of atomicHabits) {
     await prisma.atomicHabit.upsert({
       where: { id: h.id },
-      update: {},
+      update: { color: h.color },
       create: { ...h, userId: DEMO_USER_ID },
     })
   }

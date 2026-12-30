@@ -63,6 +63,7 @@ export function MindfulnessWorkspace() {
   >('ALL')
   const [notice, setNotice] = useState<FeedbackNotice | null>(null)
   const [confirmClearAll, setConfirmClearAll] = useState(false)
+  const [confirmLoadSample, setConfirmLoadSample] = useState(false)
 
   useEffect(() => {
     const todayStr = getTodayDateString()
@@ -86,14 +87,14 @@ export function MindfulnessWorkspace() {
     }
   }, [])
 
-  function flushPendingWrite(nextStore?: MindfulnessLocalStore) {
+  function flushPendingWrite(nextStore?: MindfulnessLocalStore): boolean {
     if (notePersistTimerRef.current) {
       clearTimeout(notePersistTimerRef.current)
       notePersistTimerRef.current = null
     }
     const targetStore = nextStore ?? latestStoreRef.current
     latestStoreRef.current = targetStore
-    writeMindfulnessStore(targetStore)
+    return writeMindfulnessStore(targetStore)
   }
 
   function scheduleWrite(nextStore: MindfulnessLocalStore) {
@@ -102,8 +103,14 @@ export function MindfulnessWorkspace() {
       clearTimeout(notePersistTimerRef.current)
     }
     notePersistTimerRef.current = setTimeout(() => {
-      writeMindfulnessStore(latestStoreRef.current)
+      const ok = writeMindfulnessStore(latestStoreRef.current)
       notePersistTimerRef.current = null
+      if (!ok) {
+        setNotice({
+          tone: 'info',
+          text: 'Gagal menyimpan otomatis ke browser (penyimpanan penuh atau dibatasi).',
+        })
+      }
     }, 250)
   }
 
@@ -163,6 +170,7 @@ export function MindfulnessWorkspace() {
     flushPendingWrite()
     setSelectedDate(nextDate)
     setConfirmClearAll(false)
+    setConfirmLoadSample(false)
     setNotice(null)
   }
 
@@ -184,17 +192,25 @@ export function MindfulnessWorkspace() {
       nowIso
     )
     setStore(nextStore)
-    flushPendingWrite(nextStore)
-    setNotice({
-      tone: 'success',
-      text: `Morning Intention untuk ${formatDateShort(activeDate)} berhasil disimpan.`,
-    })
+    const saved = flushPendingWrite(nextStore)
+    setNotice(
+      saved
+        ? {
+            tone: 'success',
+            text: `Morning Intention untuk ${formatDateShort(activeDate)} berhasil disimpan.`,
+          }
+        : {
+            tone: 'info',
+            text: 'Gagal menyimpan ke browser (penyimpanan penuh atau dibatasi). Perubahan hanya ada di sesi ini.',
+          }
+    )
   }
 
   function handleToggleTrait(trait: CharacterTrait, completed: boolean) {
     if (!activeDate) return
     const nowIso = new Date().toISOString()
-    const currentNote = draftMap[trait].actionNote
+    const currentNote =
+      getDailyDraftMapForDate(latestStoreRef.current, activeDate)[trait].actionNote
     const nextStore = upsertTraitLogInStore(
       latestStoreRef.current,
       {
@@ -206,13 +222,20 @@ export function MindfulnessWorkspace() {
       nowIso
     )
     setStore(nextStore)
-    flushPendingWrite(nextStore)
+    const saved = flushPendingWrite(nextStore)
+    if (!saved) {
+      setNotice({
+        tone: 'info',
+        text: 'Gagal menyimpan perubahan ke browser (penyimpanan penuh atau dibatasi).',
+      })
+    }
   }
 
   function handleChangeActionNote(trait: CharacterTrait, actionNote: string) {
     if (!activeDate) return
     const nowIso = new Date().toISOString()
-    const currentCompleted = draftMap[trait].completed
+    const currentCompleted =
+      getDailyDraftMapForDate(latestStoreRef.current, activeDate)[trait].completed
     const nextStore = upsertTraitLogInStore(
       latestStoreRef.current,
       {
@@ -229,10 +252,14 @@ export function MindfulnessWorkspace() {
 
   function handleCopyPreviousActions() {
     if (!activeDate) return
+    const latestDraftMap = getDailyDraftMapForDate(
+      latestStoreRef.current,
+      activeDate
+    )
     const result = copyPreviousDayActions(
       latestStoreRef.current,
       activeDate,
-      draftMap
+      latestDraftMap
     )
 
     if (result.availablePreviousCount === 0) {
@@ -259,44 +286,64 @@ export function MindfulnessWorkspace() {
       nowIso
     )
     setStore(nextStore)
-    flushPendingWrite(nextStore)
+    const saved = flushPendingWrite(nextStore)
 
     const preservedInfo =
       result.preservedCount > 0
         ? ` (${result.preservedCount} kolom yang sudah diisi tetap dipertahankan)`
         : ''
 
-    setNotice({
-      tone: 'success',
-      text: `Berhasil menyalin ${result.copiedCount} aksi dari ${formatDateShort(result.previousDate)}${preservedInfo}.`,
-    })
+    setNotice(
+      saved
+        ? {
+            tone: 'success',
+            text: `Berhasil menyalin ${result.copiedCount} aksi dari ${formatDateShort(result.previousDate)}${preservedInfo}.`,
+          }
+        : {
+            tone: 'info',
+            text: 'Aksi disalin sementara, tetapi gagal disimpan ke browser (penyimpanan penuh atau dibatasi).',
+          }
+    )
   }
 
   function handleSaveChecklist() {
     if (!activeDate) return
     const nowIso = new Date().toISOString()
+    const latestDraftMap = getDailyDraftMapForDate(
+      latestStoreRef.current,
+      activeDate
+    )
     const nextStore = saveDailyDraftMapInStore(
       latestStoreRef.current,
       activeDate,
-      draftMap,
+      latestDraftMap,
       nowIso
     )
     setStore(nextStore)
-    flushPendingWrite(nextStore)
-    setNotice({
-      tone: 'success',
-      text: `Checklist 9 Nilai Karakter untuk ${formatDateShort(activeDate)} tersimpan.`,
-    })
+    const saved = flushPendingWrite(nextStore)
+    setNotice(
+      saved
+        ? {
+            tone: 'success',
+            text: `Checklist 9 Nilai Karakter untuk ${formatDateShort(activeDate)} tersimpan.`,
+          }
+        : {
+            tone: 'info',
+            text: 'Gagal menyimpan checklist ke browser (penyimpanan penuh atau dibatasi).',
+          }
+    )
   }
 
   function handleDeleteDay(date: DateString) {
     const nextStore = deleteDayFromStore(latestStoreRef.current, date)
     setStore(nextStore)
-    flushPendingWrite(nextStore)
+    const saved = flushPendingWrite(nextStore)
     setFormRevision((rev) => rev + 1)
     setNotice({
       tone: 'info',
-      text: `Catatan mindfulness tanggal ${formatDateShort(date)} telah dihapus.`,
+      text: saved
+        ? `Catatan mindfulness tanggal ${formatDateShort(date)} telah dihapus.`
+        : 'Catatan dihapus dari tampilan, tetapi gagal memperbarui penyimpanan browser.',
     })
   }
 
@@ -305,24 +352,36 @@ export function MindfulnessWorkspace() {
     const nowIso = new Date().toISOString()
     const sampleStore = buildSampleMindfulnessStore(todayStr, nowIso)
     setStore(sampleStore)
-    flushPendingWrite(sampleStore)
+    const saved = flushPendingWrite(sampleStore)
     setSelectedDate(todayStr)
+    setConfirmLoadSample(false)
+    setConfirmClearAll(false)
     setFormRevision((rev) => rev + 1)
-    setNotice({
-      tone: 'success',
-      text: 'Contoh data 7 hari berhasil dimuat. Coba klik "Salin Aksi Hari Sebelumnya" atau cari di riwayat.',
-    })
+    setNotice(
+      saved
+        ? {
+            tone: 'success',
+            text: 'Contoh data 7 hari berhasil dimuat. Coba klik "Salin Aksi Hari Sebelumnya" atau cari di riwayat.',
+          }
+        : {
+            tone: 'info',
+            text: 'Contoh data dimuat sementara, tetapi gagal disimpan ke browser (penyimpanan penuh atau dibatasi).',
+          }
+    )
   }
 
   function handleClearAllData() {
     const empty = createEmptyStore()
     setStore(empty)
-    flushPendingWrite(empty)
+    const saved = flushPendingWrite(empty)
     setFormRevision((rev) => rev + 1)
     setConfirmClearAll(false)
+    setConfirmLoadSample(false)
     setNotice({
       tone: 'info',
-      text: 'Seluruh data lokal mindfulness berhasil dikosongkan.',
+      text: saved
+        ? 'Seluruh data lokal mindfulness berhasil dikosongkan.'
+        : 'Data dikosongkan di tampilan, tetapi gagal memperbarui penyimpanan browser.',
     })
   }
 
@@ -333,11 +392,7 @@ export function MindfulnessWorkspace() {
   const isViewingToday = activeDate === today
 
   return (
-    <div
-      ref={topAnchorRef}
-      className="min-h-screen bg-stone-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100"
-    >
-      <div className="mx-auto w-full max-w-6xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+    <div ref={topAnchorRef} className="space-y-6">
         {/* Header & Navigasi Tanggal */}
         <header className="rounded-2xl border border-stone-200/90 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900 sm:p-6">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
@@ -554,13 +609,35 @@ export function MindfulnessWorkspace() {
           <div className="flex flex-wrap items-center gap-2">
             {allHistoryEntries.length > 0 && (
               <>
-                <button
-                  type="button"
-                  onClick={handleLoadSampleData}
-                  className="rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  Muat Contoh 7 Hari
-                </button>
+                {confirmLoadSample ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleLoadSampleData}
+                      className="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-700"
+                    >
+                      Timpa dengan Contoh?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmLoadSample(false)}
+                      className="rounded-lg border border-stone-200 px-2 py-1 text-xs text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmClearAll(false)
+                      setConfirmLoadSample(true)
+                    }}
+                    className="rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                  >
+                    Muat Contoh 7 Hari
+                  </button>
+                )}
                 {confirmClearAll ? (
                   <div className="flex items-center gap-1.5">
                     <button
@@ -581,7 +658,10 @@ export function MindfulnessWorkspace() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setConfirmClearAll(true)}
+                    onClick={() => {
+                      setConfirmLoadSample(false)
+                      setConfirmClearAll(true)
+                    }}
                     className="rounded-lg px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
                   >
                     Kosongkan Data Lokal
@@ -591,7 +671,6 @@ export function MindfulnessWorkspace() {
             )}
           </div>
         </footer>
-      </div>
     </div>
   )
 }

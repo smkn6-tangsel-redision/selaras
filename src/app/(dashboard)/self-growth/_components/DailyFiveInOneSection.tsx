@@ -27,7 +27,7 @@ interface DailyFiveInOneSectionProps {
   onChangeDate: (date: DateString) => void
   onUpdateDraft: (
     date: DateString,
-    nextInput: DailyDraftInput,
+    updater: (prev: DailyDraftInput) => DailyDraftInput,
     immediate: boolean
   ) => void
   onExplicitSave: (date: DateString, nextInput: DailyDraftInput) => void
@@ -181,10 +181,11 @@ export function DailyFiveInOneSection({
     : createEmptyDailyDraft(selectedDate)
 
   const filledSections = countFilledDailySections(draft)
-  const focusNamedCount = draft.focusItems.filter(
+  const focusNamedItems = draft.focusItems.filter(
     (item) => item.text.trim().length > 0
-  ).length
-  const focusDoneCount = draft.focusItems.filter((item) => item.isDone).length
+  )
+  const focusNamedCount = focusNamedItems.length
+  const focusDoneCount = focusNamedItems.filter((item) => item.isDone).length
   const morningWordCount = countWords(draft.morningPages)
   const allOpen = Object.values(openSections).every(Boolean)
   const isViewingToday = selectedDate === today
@@ -211,10 +212,10 @@ export function DailyFiveInOneSection({
   ) {
     onUpdateDraft(
       selectedDate,
-      {
-        ...draft,
+      (prev) => ({
+        ...prev,
         [field]: value,
-      },
+      }),
       immediate
     )
   }
@@ -224,10 +225,16 @@ export function DailyFiveInOneSection({
     patch: { text?: string; isDone?: boolean },
     immediate: boolean
   ) {
-    const nextItems = draft.focusItems.map((item) =>
-      item.order === order ? { ...item, ...patch } : item
+    onUpdateDraft(
+      selectedDate,
+      (prev) => ({
+        ...prev,
+        focusItems: prev.focusItems.map((item) =>
+          item.order === order ? { ...item, ...patch } : item
+        ),
+      }),
+      immediate
     )
-    updateField('focusItems', nextItems, immediate)
   }
 
   return (
@@ -677,10 +684,11 @@ export function DailyFiveInOneSection({
           ) : (
             allDailyLogs.map((log) => {
               const sectionsCount = countFilledDailySections(log)
-              const doneFocus = log.focusItems.filter((f) => f.isDone).length
-              const totalFocus = log.focusItems.filter(
+              const namedFocus = log.focusItems.filter(
                 (f) => f.text.trim().length > 0
-              ).length
+              )
+              const doneFocus = namedFocus.filter((f) => f.isDone).length
+              const totalFocus = namedFocus.length
               const isSelected = log.date === selectedDate
               const isConfirming = confirmDeleteDate === log.date
               const previewText =

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getTodayDateString } from "@/lib/dates";
 import {
   PROJECT_STATUS_LABELS,
@@ -14,12 +14,20 @@ import {
   CODE_LANGUAGES,
   CODING_STORAGE_KEYS,
   DEFAULT_TAGS,
+  PROJECT_LIMITS,
   PROJECT_STATUS_STYLES,
   createDefaultBugLogs,
   createDefaultProjects,
+  deriveStatusFromProgress,
   formatDisplayDate,
   generateId,
   isSafeHttpUrl,
+  isValidDateString,
+  parseStoredBugLogs,
+  parseStoredProjects,
+  parseStoredTags,
+  syncProgressFromStatus,
+  syncStatusWithProgress,
 } from "./data";
 
 type ActiveTab = "projects" | "bugs";
@@ -63,11 +71,11 @@ function createEmptyProjectForm(): ProjectFormState {
   };
 }
 
-function createEmptyBugForm(): BugFormState {
+function createEmptyBugForm(defaultDate = ""): BugFormState {
   return {
     id: null,
     projectId: "",
-    date: getTodayDateString(),
+    date: defaultDate,
     title: "",
     errorMessage: "",
     rootCause: "",
@@ -81,16 +89,33 @@ function createEmptyBugForm(): BugFormState {
 export default function CodingPage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("projects");
   const [hydrated, setHydrated] = useState(false);
+  const [today, setToday] = useState("");
   const [toast, setToast] = useState<string | null>(null);
 
-  // State utama (struktur siap disambungkan ke /api/coding/*)
-  const [projects, setProjects] = useState<CodingProject[]>(() =>
-    createDefaultProjects()
-  );
-  const [bugLogs, setBugLogs] = useState<BugLog[]>(() =>
-    createDefaultBugLogs()
-  );
+  const dirtyProjectsRef = useRef(false);
+  const dirtyBugLogsRef = useRef(false);
+  const dirtyTagsRef = useRef(false);
+  const lastTodayRef = useRef("");
+
+  // State utama (diisi setelah mount di useEffect agar aman prerender)
+  const [projects, setProjects] = useState<CodingProject[]>([]);
+  const [bugLogs, setBugLogs] = useState<BugLog[]>([]);
   const [tags, setTags] = useState<Tag[]>(() => DEFAULT_TAGS);
+
+  const updateProjects = (updater: React.SetStateAction<CodingProject[]>) => {
+    dirtyProjectsRef.current = true;
+    setProjects(updater);
+  };
+
+  const updateBugLogs = (updater: React.SetStateAction<BugLog[]>) => {
+    dirtyBugLogsRef.current = true;
+    setBugLogs(updater);
+  };
+
+  const updateTags = (updater: React.SetStateAction<Tag[]>) => {
+    dirtyTagsRef.current = true;
+    setTags(updater);
+  };
 
   // State form & filter Proyek
   const [projectForm, setProjectForm] = useState<ProjectFormState>(() =>
@@ -108,7 +133,7 @@ export default function CodingPage() {
 
   // State form & filter Bug Log
   const [bugForm, setBugForm] = useState<BugFormState>(() =>
-    createEmptyBugForm()
+    createEmptyBugForm("")
   );
   const [customTagInput, setCustomTagInput] = useState("");
   const [bugSearch, setBugSearch] = useState("");
@@ -122,33 +147,51 @@ export default function CodingPage() {
       await Promise.resolve();
       if (cancelled) return;
 
+      const currentToday = getTodayDateString();
+      lastTodayRef.current = currentToday;
+      setToday(currentToday);
+      setBugForm((prev) =>
+        prev.id || prev.date ? prev : { ...prev, date: currentToday }
+      );
+
+      let loadedProjects: CodingProject[] | null = null;
       try {
         const savedProjects = window.localStorage.getItem(
           CODING_STORAGE_KEYS.projects
         );
         if (savedProjects) {
-          const parsed = JSON.parse(savedProjects) as CodingProject[];
-          if (Array.isArray(parsed)) setProjects(parsed);
+          loadedProjects = parseStoredProjects(JSON.parse(savedProjects));
         }
+      } catch {
+        // Abaikan jika JSON proyek rusak
+      }
+      setProjects(loadedProjects ?? createDefaultProjects(currentToday));
 
+      let loadedBugs: BugLog[] | null = null;
+      try {
         const savedBugs = window.localStorage.getItem(
           CODING_STORAGE_KEYS.bugLogs
         );
         if (savedBugs) {
-          const parsed = JSON.parse(savedBugs) as BugLog[];
-          if (Array.isArray(parsed)) setBugLogs(parsed);
-        }
-
-        const savedTags = window.localStorage.getItem(CODING_STORAGE_KEYS.tags);
-        if (savedTags) {
-          const parsed = JSON.parse(savedTags) as Tag[];
-          if (Array.isArray(parsed) && parsed.length > 0) setTags(parsed);
+          loadedBugs = parseStoredBugLogs(JSON.parse(savedBugs));
         }
       } catch {
-        // Abaikan jika JSON rusak dan gunakan data default
-      } finally {
-        if (!cancelled) setHydrated(true);
+        // Abaikan jika JSON bug log rusak
       }
+      setBugLogs(loadedBugs ?? createDefaultBugLogs(currentToday));
+
+      let loadedTags: Tag[] | null = null;
+      try {
+        const savedTags = window.localStorage.getItem(CODING_STORAGE_KEYS.tags);
+        if (savedTags) {
+          loadedTags = parseStoredTags(JSON.parse(savedTags));
+        }
+      } catch {
+        // Abaikan jika JSON tag rusak
+      }
+      if (loadedTags) setTags(loadedTags);
+
+      setHydrated(true);
     }
 
     void loadInitialData();
@@ -158,9 +201,38 @@ export default function CodingPage() {
     };
   }, []);
 
-  // Simpan perubahan ke localStorage setelah hidrasi
+  // Perbarui tanggal `today` jika tab dibiarkan terbuka melewati tengah malam WIB
   useEffect(() => {
-    if (!hydrated) return;
+    const syncToday = () => {
+      const current = getTodayDateString();
+      const prevToday = lastTodayRef.current;
+      if (current === prevToday) return;
+      lastTodayRef.current = current;
+      setToday(current);
+      setBugForm((prev) =>
+        !prev.id && (!prev.date || prev.date === prevToday)
+          ? { ...prev, date: current }
+          : prev
+      );
+    };
+
+    const interval = window.setInterval(syncToday, 60_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") syncToday();
+    };
+    window.addEventListener("focus", syncToday);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", syncToday);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, []);
+
+  // Simpan perubahan ke localStorage hanya setelah hidrasi dan ada aksi pengguna
+  useEffect(() => {
+    if (!hydrated || !dirtyProjectsRef.current) return;
     try {
       window.localStorage.setItem(
         CODING_STORAGE_KEYS.projects,
@@ -172,7 +244,7 @@ export default function CodingPage() {
   }, [projects, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !dirtyBugLogsRef.current) return;
     try {
       window.localStorage.setItem(
         CODING_STORAGE_KEYS.bugLogs,
@@ -184,7 +256,7 @@ export default function CodingPage() {
   }, [bugLogs, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !dirtyTagsRef.current) return;
     try {
       window.localStorage.setItem(
         CODING_STORAGE_KEYS.tags,
@@ -260,8 +332,22 @@ export default function CodingPage() {
     e.preventDefault();
     setProjectUrlError(null);
 
-    if (projectForm.title.trim().length < 2) {
-      showToast("Judul proyek minimal 2 karakter.");
+    const title = projectForm.title.trim();
+    if (
+      title.length < PROJECT_LIMITS.titleMin ||
+      title.length > PROJECT_LIMITS.titleMax
+    ) {
+      showToast(
+        `Judul proyek harus ${PROJECT_LIMITS.titleMin}–${PROJECT_LIMITS.titleMax} karakter.`
+      );
+      return;
+    }
+
+    const description = projectForm.description.trim();
+    if (description.length > PROJECT_LIMITS.descriptionMax) {
+      showToast(
+        `Deskripsi proyek maksimal ${PROJECT_LIMITS.descriptionMax} karakter.`
+      );
       return;
     }
 
@@ -275,26 +361,45 @@ export default function CodingPage() {
     const parsedStack = projectForm.techStackInput
       .split(",")
       .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 15);
+      .filter(Boolean);
 
-    const progressVal = Math.min(100, Math.max(0, Math.round(projectForm.progress)));
+    if (parsedStack.length > PROJECT_LIMITS.techStackMaxItems) {
+      showToast(`Maksimal ${PROJECT_LIMITS.techStackMaxItems} tech stack.`);
+      return;
+    }
+    if (parsedStack.some((item) => item.length > PROJECT_LIMITS.techStackItemMax)) {
+      showToast(
+        `Setiap item tech stack maksimal ${PROJECT_LIMITS.techStackItemMax} karakter.`
+      );
+      return;
+    }
+
+    const targetDate = projectForm.targetDate.trim();
+    if (targetDate && !isValidDateString(targetDate)) {
+      showToast("Format target tanggal tidak valid.");
+      return;
+    }
+
+    const synced = syncStatusWithProgress(
+      projectForm.status,
+      projectForm.progress
+    );
     const now = new Date().toISOString();
 
     if (projectForm.id) {
-      setProjects((prev) =>
+      updateProjects((prev) =>
         prev.map((p) =>
           p.id === projectForm.id
             ? {
                 ...p,
-                title: projectForm.title.trim(),
-                description: projectForm.description.trim() || null,
+                title,
+                description: description || null,
                 techStack: parsedStack,
-                status: projectForm.status,
-                progress: progressVal,
+                status: synced.status,
+                progress: synced.progress,
                 repoUrl: repo || null,
                 demoUrl: demo || null,
-                targetDate: projectForm.targetDate || null,
+                targetDate: targetDate || null,
                 updatedAt: now,
               }
             : p
@@ -304,19 +409,19 @@ export default function CodingPage() {
     } else {
       const newProject: CodingProject = {
         id: generateId("proj"),
-        title: projectForm.title.trim(),
-        description: projectForm.description.trim() || null,
+        title,
+        description: description || null,
         techStack: parsedStack,
-        status: projectForm.status,
-        progress: progressVal,
+        status: synced.status,
+        progress: synced.progress,
         repoUrl: repo || null,
         demoUrl: demo || null,
-        targetDate: projectForm.targetDate || null,
+        targetDate: targetDate || null,
         notes: [],
         createdAt: now,
         updatedAt: now,
       };
-      setProjects((prev) => [newProject, ...prev]);
+      updateProjects((prev) => [newProject, ...prev]);
       setExpandedProjectId(newProject.id);
       showToast("Proyek baru ditambahkan.");
     }
@@ -341,21 +446,34 @@ export default function CodingPage() {
   };
 
   const handleDeleteProject = (id: string) => {
-    setProjects((prev) => prev.filter((p) => p.id !== id));
+    const now = new Date().toISOString();
+    updateProjects((prev) => prev.filter((p) => p.id !== id));
+    if (bugLogs.some((log) => log.projectId === id)) {
+      updateBugLogs((prev) =>
+        prev.map((log) =>
+          log.projectId === id ? { ...log, projectId: null, updatedAt: now } : log
+        )
+      );
+    }
     if (projectForm.id === id) setProjectForm(createEmptyProjectForm());
+    if (bugForm.projectId === id) {
+      setBugForm((prev) => ({ ...prev, projectId: "" }));
+    }
+    if (expandedProjectId === id) setExpandedProjectId(null);
+    setNoteDrafts((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     showToast("Proyek dihapus.");
   };
 
   const handleQuickProgressChange = (id: string, nextProgress: number) => {
     const safeProgress = Math.min(100, Math.max(0, Math.round(nextProgress)));
-    const nextStatus: ProjectStatus =
-      safeProgress === 100
-        ? "COMPLETED"
-        : safeProgress === 0
-          ? "NOT_STARTED"
-          : "IN_PROGRESS";
+    const nextStatus = deriveStatusFromProgress(safeProgress);
 
-    setProjects((prev) =>
+    updateProjects((prev) =>
       prev.map((p) =>
         p.id === id
           ? {
@@ -370,20 +488,13 @@ export default function CodingPage() {
   };
 
   const handleQuickStatusChange = (id: string, status: ProjectStatus) => {
-    setProjects((prev) =>
+    updateProjects((prev) =>
       prev.map((p) =>
         p.id === id
           ? {
               ...p,
               status,
-              progress:
-                status === "COMPLETED"
-                  ? 100
-                  : status === "NOT_STARTED"
-                    ? 0
-                    : p.progress === 0 || p.progress === 100
-                      ? 25
-                      : p.progress,
+              progress: syncProgressFromStatus(status, p.progress),
               updatedAt: new Date().toISOString(),
             }
           : p
@@ -398,12 +509,12 @@ export default function CodingPage() {
     const newNote: CodingProjectNote = {
       id: generateId("note"),
       projectId,
-      date: getTodayDateString(),
+      date: today || getTodayDateString(),
       content,
       createdAt: new Date().toISOString(),
     };
 
-    setProjects((prev) =>
+    updateProjects((prev) =>
       prev.map((p) =>
         p.id === projectId
           ? {
@@ -419,7 +530,7 @@ export default function CodingPage() {
   };
 
   const handleDeleteProjectNote = (projectId: string, noteId: string) => {
-    setProjects((prev) =>
+    updateProjects((prev) =>
       prev.map((p) =>
         p.id === projectId
           ? {
@@ -465,7 +576,7 @@ export default function CodingPage() {
       name,
       color: "emerald",
     };
-    setTags((prev) => [...prev, newTag]);
+    updateTags((prev) => [...prev, newTag]);
     setBugForm((prev) => ({
       ...prev,
       selectedTagIds: [...prev.selectedTagIds, newTag.id],
@@ -485,19 +596,25 @@ export default function CodingPage() {
       return;
     }
 
+    const logDate = bugForm.date || today || getTodayDateString();
+    if (!isValidDateString(logDate)) {
+      showToast("Format tanggal bug log tidak valid.");
+      return;
+    }
+
     const selectedTags = tags.filter((t) =>
       bugForm.selectedTagIds.includes(t.id)
     );
     const now = new Date().toISOString();
 
     if (bugForm.id) {
-      setBugLogs((prev) =>
+      updateBugLogs((prev) =>
         prev.map((log) =>
           log.id === bugForm.id
             ? {
                 ...log,
                 projectId: bugForm.projectId || null,
-                date: bugForm.date,
+                date: logDate,
                 title: bugForm.title.trim(),
                 errorMessage: bugForm.errorMessage.trim(),
                 rootCause: bugForm.rootCause.trim(),
@@ -515,7 +632,7 @@ export default function CodingPage() {
       const newLog: BugLog = {
         id: generateId("bug"),
         projectId: bugForm.projectId || null,
-        date: bugForm.date,
+        date: logDate,
         title: bugForm.title.trim(),
         errorMessage: bugForm.errorMessage.trim(),
         rootCause: bugForm.rootCause.trim(),
@@ -526,11 +643,11 @@ export default function CodingPage() {
         createdAt: now,
         updatedAt: now,
       };
-      setBugLogs((prev) => [newLog, ...prev]);
+      updateBugLogs((prev) => [newLog, ...prev]);
       showToast("Bug & solusi berhasil dicatat.");
     }
 
-    setBugForm(createEmptyBugForm());
+    setBugForm(createEmptyBugForm(today || getTodayDateString()));
   };
 
   const handleEditBugLog = (log: BugLog) => {
@@ -550,8 +667,10 @@ export default function CodingPage() {
   };
 
   const handleDeleteBugLog = (id: string) => {
-    setBugLogs((prev) => prev.filter((log) => log.id !== id));
-    if (bugForm.id === id) setBugForm(createEmptyBugForm());
+    updateBugLogs((prev) => prev.filter((log) => log.id !== id));
+    if (bugForm.id === id) {
+      setBugForm(createEmptyBugForm(today || getTodayDateString()));
+    }
     showToast("Catatan bug dihapus.");
   };
 
@@ -565,9 +684,15 @@ export default function CodingPage() {
         textarea.style.position = "fixed";
         textarea.style.opacity = "0";
         document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        document.body.removeChild(textarea);
+        try {
+          textarea.select();
+          const ok = document.execCommand("copy");
+          if (!ok) {
+            throw new Error("execCommand copy returned false");
+          }
+        } finally {
+          document.body.removeChild(textarea);
+        }
       }
       showToast("Cuplikan kode disalin.");
     } catch {
@@ -586,7 +711,7 @@ export default function CodingPage() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-5 right-5 z-50 rounded-xl border border-stone-200 bg-stone-900 px-4 py-2.5 text-sm font-medium text-stone-50 shadow-lg dark:border-stone-700 dark:bg-stone-100 dark:text-stone-900"
+            className="fixed bottom-24 right-5 z-50 rounded-xl border border-stone-200 bg-stone-900 px-4 py-2.5 text-sm font-medium text-stone-50 shadow-lg dark:border-stone-700 dark:bg-stone-100 dark:text-stone-900 md:bottom-5"
           >
             {toast}
           </div>
@@ -694,6 +819,7 @@ export default function CodingPage() {
                     id="proj-title"
                     type="text"
                     required
+                    maxLength={PROJECT_LIMITS.titleMax}
                     value={projectForm.title}
                     onChange={(e) =>
                       setProjectForm((prev) => ({
@@ -738,12 +864,17 @@ export default function CodingPage() {
                   <select
                     id="proj-status"
                     value={projectForm.status}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextStatus = e.target.value as ProjectStatus;
                       setProjectForm((prev) => ({
                         ...prev,
-                        status: e.target.value as ProjectStatus,
-                      }))
-                    }
+                        status: nextStatus,
+                        progress: syncProgressFromStatus(
+                          nextStatus,
+                          prev.progress
+                        ),
+                      }));
+                    }}
                     className="mt-1.5 w-full rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2 text-sm text-stone-900 outline-none focus:border-stone-400 focus:bg-white dark:border-stone-700 dark:bg-stone-950/60 dark:text-stone-100"
                   >
                     {(
@@ -770,12 +901,14 @@ export default function CodingPage() {
                     max={100}
                     step={5}
                     value={projectForm.progress}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextProgress = Number(e.target.value);
                       setProjectForm((prev) => ({
                         ...prev,
-                        progress: Number(e.target.value),
-                      }))
-                    }
+                        progress: nextProgress,
+                        status: deriveStatusFromProgress(nextProgress),
+                      }));
+                    }}
                     className="mt-3 w-full accent-emerald-600 dark:accent-emerald-500"
                   />
                 </div>
@@ -790,6 +923,7 @@ export default function CodingPage() {
                   <textarea
                     id="proj-desc"
                     rows={2}
+                    maxLength={PROJECT_LIMITS.descriptionMax}
                     value={projectForm.description}
                     onChange={(e) =>
                       setProjectForm((prev) => ({
@@ -1181,7 +1315,11 @@ export default function CodingPage() {
                 {bugForm.id && (
                   <button
                     type="button"
-                    onClick={() => setBugForm(createEmptyBugForm())}
+                    onClick={() =>
+                      setBugForm(
+                        createEmptyBugForm(today || getTodayDateString())
+                      )
+                    }
                     className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-100 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800"
                   >
                     Batal Edit

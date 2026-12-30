@@ -32,7 +32,7 @@ interface PeriodicReflectionSectionProps {
   onUpdateDraft: (
     periodType: ReflectionPeriodType,
     periodKey: PeriodKey,
-    input: PeriodicDraftInput,
+    updater: (prev: PeriodicDraftInput) => PeriodicDraftInput,
     immediate: boolean
   ) => void
   onExplicitSave: (
@@ -112,10 +112,10 @@ export function PeriodicReflectionSection({
     onUpdateDraft(
       periodType,
       selectedPeriodKey,
-      {
-        ...draft,
+      (prev) => ({
+        ...prev,
         [field]: value,
-      },
+      }),
       false
     )
   }

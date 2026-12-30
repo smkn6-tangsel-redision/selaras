@@ -34,34 +34,54 @@ function isValidTheme(value: string | null): value is ThemePreference {
   return value === "light" || value === "dark" || value === "system";
 }
 
+function safeGetItem(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetItem(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Abaikan error storage terbatas / kuota penuh
+  }
+}
+
 function parseEnabledModules(raw: string | null): EnabledModules {
   if (!raw) return DEFAULT_ENABLED_MODULES;
   try {
-    const parsed = JSON.parse(raw) as Partial<EnabledModules>;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return DEFAULT_ENABLED_MODULES;
+    }
+    const obj = parsed as Partial<EnabledModules>;
     return {
       professional:
-        typeof parsed.professional === "boolean"
-          ? parsed.professional
+        typeof obj.professional === "boolean"
+          ? obj.professional
           : DEFAULT_ENABLED_MODULES.professional,
       selfGrowth:
-        typeof parsed.selfGrowth === "boolean"
-          ? parsed.selfGrowth
+        typeof obj.selfGrowth === "boolean"
+          ? obj.selfGrowth
           : DEFAULT_ENABLED_MODULES.selfGrowth,
       coding:
-        typeof parsed.coding === "boolean"
-          ? parsed.coding
+        typeof obj.coding === "boolean"
+          ? obj.coding
           : DEFAULT_ENABLED_MODULES.coding,
       habits:
-        typeof parsed.habits === "boolean"
-          ? parsed.habits
+        typeof obj.habits === "boolean"
+          ? obj.habits
           : DEFAULT_ENABLED_MODULES.habits,
       character:
-        typeof parsed.character === "boolean"
-          ? parsed.character
+        typeof obj.character === "boolean"
+          ? obj.character
           : DEFAULT_ENABLED_MODULES.character,
       mindfulness:
-        typeof parsed.mindfulness === "boolean"
-          ? parsed.mindfulness
+        typeof obj.mindfulness === "boolean"
+          ? obj.mindfulness
           : DEFAULT_ENABLED_MODULES.mindfulness,
     };
   } catch {
@@ -86,7 +106,7 @@ function subscribeTheme(callback: () => void): () => void {
 }
 
 function getThemeSnapshot(): ThemePreference {
-  const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+  const saved = safeGetItem(THEME_STORAGE_KEY);
   return isValidTheme(saved) ? saved : "system";
 }
 
@@ -112,7 +132,7 @@ function subscribeModules(callback: () => void): () => void {
 }
 
 function getModulesSnapshot(): EnabledModules {
-  const raw = window.localStorage.getItem(MODULES_STORAGE_KEY);
+  const raw = safeGetItem(MODULES_STORAGE_KEY);
   if (raw !== cachedModulesRaw) {
     cachedModulesRaw = raw;
     cachedModulesValue = parseEnabledModules(raw);
@@ -169,7 +189,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [resolvedTheme]);
 
   const setTheme = (next: ThemePreference) => {
-    window.localStorage.setItem(THEME_STORAGE_KEY, next);
+    safeSetItem(THEME_STORAGE_KEY, next);
     window.dispatchEvent(new Event(INTERNAL_THEME_EVENT));
   };
 
@@ -179,7 +199,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   };
 
   const setEnabledModules = (next: EnabledModules) => {
-    window.localStorage.setItem(MODULES_STORAGE_KEY, JSON.stringify(next));
+    safeSetItem(MODULES_STORAGE_KEY, JSON.stringify(next));
     window.dispatchEvent(new Event(INTERNAL_MODULES_EVENT));
   };
 
