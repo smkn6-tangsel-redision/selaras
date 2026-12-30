@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { getTodayDateString } from "@/lib/dates";
 import {
   PROJECT_STATUS_LABELS,
@@ -12,20 +13,15 @@ import {
 } from "@/types";
 import {
   CODE_LANGUAGES,
-  CODING_STORAGE_KEYS,
-  DEFAULT_TAGS,
   PROJECT_LIMITS,
   PROJECT_STATUS_STYLES,
-  createDefaultBugLogs,
-  createDefaultProjects,
+  type SyncStatus,
+  codingApiRequest,
   deriveStatusFromProgress,
   formatDisplayDate,
-  generateId,
   isSafeHttpUrl,
   isValidDateString,
-  parseStoredBugLogs,
-  parseStoredProjects,
-  parseStoredTags,
+  normalizeCodeLanguage,
   syncProgressFromStatus,
   syncStatusWithProgress,
 } from "./data";
@@ -87,35 +83,20 @@ function createEmptyBugForm(defaultDate = ""): BugFormState {
 }
 
 export default function CodingPage() {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<ActiveTab>("projects");
-  const [hydrated, setHydrated] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>("loading");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [today, setToday] = useState("");
   const [toast, setToast] = useState<string | null>(null);
 
-  const dirtyProjectsRef = useRef(false);
-  const dirtyBugLogsRef = useRef(false);
-  const dirtyTagsRef = useRef(false);
   const lastTodayRef = useRef("");
+  const progressTimersRef = useRef<Record<string, number>>({});
 
-  // State utama (diisi setelah mount di useEffect agar aman prerender)
+  // State utama dari REST API (/api/coding/*)
   const [projects, setProjects] = useState<CodingProject[]>([]);
   const [bugLogs, setBugLogs] = useState<BugLog[]>([]);
-  const [tags, setTags] = useState<Tag[]>(() => DEFAULT_TAGS);
-
-  const updateProjects = (updater: React.SetStateAction<CodingProject[]>) => {
-    dirtyProjectsRef.current = true;
-    setProjects(updater);
-  };
-
-  const updateBugLogs = (updater: React.SetStateAction<BugLog[]>) => {
-    dirtyBugLogsRef.current = true;
-    setBugLogs(updater);
-  };
-
-  const updateTags = (updater: React.SetStateAction<Tag[]>) => {
-    dirtyTagsRef.current = true;
-    setTags(updater);
-  };
+  const [tags, setTags] = useState<Tag[]>([]);
 
   // State form & filter Proyek
   const [projectForm, setProjectForm] = useState<ProjectFormState>(() =>
@@ -127,7 +108,7 @@ export default function CodingPage() {
   >("ALL");
   const [projectSearch, setProjectSearch] = useState("");
   const [expandedProjectId, setExpandedProjectId] = useState<string | null>(
-    "proj-selaras"
+    null
   );
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
@@ -139,65 +120,89 @@ export default function CodingPage() {
   const [bugSearch, setBugSearch] = useState("");
   const [activeTagFilter, setActiveTagFilter] = useState<string>("ALL");
 
-  // Muat data dari localStorage di dalam useEffect (pola async siap migrasi ke API)
-  useEffect(() => {
-    let cancelled = false;
+  const loadAllData = useCallback(async () => {
+    setSyncStatus("loading");
+    setErrorMessage(null);
 
-    async function loadInitialData() {
-      await Promise.resolve();
-      if (cancelled) return;
+    const currentToday = getTodayDateString();
+    lastTodayRef.current = currentToday;
+    setToday(currentToday);
+    setBugForm((prev) =>
+      prev.id || prev.date ? prev : { ...prev, date: currentToday }
+    );
 
-      const currentToday = getTodayDateString();
-      lastTodayRef.current = currentToday;
-      setToday(currentToday);
-      setBugForm((prev) =>
-        prev.id || prev.date ? prev : { ...prev, date: currentToday }
-      );
+    const [projectsRes, bugsRes, tagsRes] = await Promise.all([
+      codingApiRequest<CodingProject[]>("/api/coding/projects"),
+      codingApiRequest<BugLog[]>("/api/coding/bugs"),
+      codingApiRequest<Tag[]>("/api/coding/tags"),
+    ]);
 
-      let loadedProjects: CodingProject[] | null = null;
-      try {
-        const savedProjects = window.localStorage.getItem(
-          CODING_STORAGE_KEYS.projects
-        );
-        if (savedProjects) {
-          loadedProjects = parseStoredProjects(JSON.parse(savedProjects));
-        }
-      } catch {
-        // Abaikan jika JSON proyek rusak
-      }
-      setProjects(loadedProjects ?? createDefaultProjects(currentToday));
-
-      let loadedBugs: BugLog[] | null = null;
-      try {
-        const savedBugs = window.localStorage.getItem(
-          CODING_STORAGE_KEYS.bugLogs
-        );
-        if (savedBugs) {
-          loadedBugs = parseStoredBugLogs(JSON.parse(savedBugs));
-        }
-      } catch {
-        // Abaikan jika JSON bug log rusak
-      }
-      setBugLogs(loadedBugs ?? createDefaultBugLogs(currentToday));
-
-      let loadedTags: Tag[] | null = null;
-      try {
-        const savedTags = window.localStorage.getItem(CODING_STORAGE_KEYS.tags);
-        if (savedTags) {
-          loadedTags = parseStoredTags(JSON.parse(savedTags));
-        }
-      } catch {
-        // Abaikan jika JSON tag rusak
-      }
-      if (loadedTags) setTags(loadedTags);
-
-      setHydrated(true);
+    if (
+      (!projectsRes.ok && projectsRes.unauthorized) ||
+      (!bugsRes.ok && bugsRes.unauthorized) ||
+      (!tagsRes.ok && tagsRes.unauthorized)
+    ) {
+      router.replace("/login");
+      return;
     }
 
-    void loadInitialData();
+    const errors: string[] = [];
+
+    if (projectsRes.ok) {
+      setProjects(projectsRes.data);
+      setExpandedProjectId((prev) =>
+        prev && projectsRes.data.some((p) => p.id === prev)
+          ? prev
+          : projectsRes.data[0]?.id ?? null
+      );
+    } else {
+      errors.push(projectsRes.error);
+    }
+
+    if (bugsRes.ok) {
+      setBugLogs(bugsRes.data);
+    } else {
+      errors.push(bugsRes.error);
+    }
+
+    if (tagsRes.ok) {
+      setTags(tagsRes.data);
+    } else {
+      errors.push(tagsRes.error);
+    }
+
+    if (errors.length > 0) {
+      setSyncStatus("error");
+      setErrorMessage(errors[0]);
+    } else {
+      setSyncStatus("saved");
+    }
+  }, [router]);
+
+  // Muat data awal dari REST API
+  useEffect(() => {
+    let active = true;
+
+    async function init() {
+      await Promise.resolve();
+      if (!active) return;
+      await loadAllData();
+    }
+
+    void init();
 
     return () => {
-      cancelled = true;
+      active = false;
+    };
+  }, [loadAllData]);
+
+  // Bersihkan timer debounce progres saat unmount
+  useEffect(() => {
+    const timers = progressTimersRef.current;
+    return () => {
+      for (const timerId of Object.values(timers)) {
+        window.clearTimeout(timerId);
+      }
     };
   }, []);
 
@@ -229,43 +234,6 @@ export default function CodingPage() {
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, []);
-
-  // Simpan perubahan ke localStorage hanya setelah hidrasi dan ada aksi pengguna
-  useEffect(() => {
-    if (!hydrated || !dirtyProjectsRef.current) return;
-    try {
-      window.localStorage.setItem(
-        CODING_STORAGE_KEYS.projects,
-        JSON.stringify(projects)
-      );
-    } catch {
-      // Abaikan error kuota penyimpanan
-    }
-  }, [projects, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated || !dirtyBugLogsRef.current) return;
-    try {
-      window.localStorage.setItem(
-        CODING_STORAGE_KEYS.bugLogs,
-        JSON.stringify(bugLogs)
-      );
-    } catch {
-      // Abaikan error kuota penyimpanan
-    }
-  }, [bugLogs, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated || !dirtyTagsRef.current) return;
-    try {
-      window.localStorage.setItem(
-        CODING_STORAGE_KEYS.tags,
-        JSON.stringify(tags)
-      );
-    } catch {
-      // Abaikan error kuota penyimpanan
-    }
-  }, [tags, hydrated]);
 
   useEffect(() => {
     if (!toast) return;
@@ -328,7 +296,7 @@ export default function CodingPage() {
   }, [bugLogs, activeTagFilter, bugSearch]);
 
   // === Handlers: Proyek & Roadmap ===
-  const handleSaveProject = (e: React.FormEvent) => {
+  const handleSaveProject = async (e: React.FormEvent) => {
     e.preventDefault();
     setProjectUrlError(null);
 
@@ -367,7 +335,9 @@ export default function CodingPage() {
       showToast(`Maksimal ${PROJECT_LIMITS.techStackMaxItems} tech stack.`);
       return;
     }
-    if (parsedStack.some((item) => item.length > PROJECT_LIMITS.techStackItemMax)) {
+    if (
+      parsedStack.some((item) => item.length > PROJECT_LIMITS.techStackItemMax)
+    ) {
       showToast(
         `Setiap item tech stack maksimal ${PROJECT_LIMITS.techStackItemMax} karakter.`
       );
@@ -384,48 +354,61 @@ export default function CodingPage() {
       projectForm.status,
       projectForm.progress
     );
-    const now = new Date().toISOString();
 
-    if (projectForm.id) {
-      updateProjects((prev) =>
-        prev.map((p) =>
-          p.id === projectForm.id
-            ? {
-                ...p,
-                title,
-                description: description || null,
-                techStack: parsedStack,
-                status: synced.status,
-                progress: synced.progress,
-                repoUrl: repo || null,
-                demoUrl: demo || null,
-                targetDate: targetDate || null,
-                updatedAt: now,
-              }
-            : p
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const payload = {
+      title,
+      description: description || null,
+      techStack: parsedStack,
+      status: synced.status,
+      progress: synced.progress,
+      repoUrl: repo || null,
+      demoUrl: demo || null,
+      targetDate: targetDate || null,
+    };
+
+    const res = projectForm.id
+      ? await codingApiRequest<CodingProject>(
+          `/api/coding/projects/${encodeURIComponent(projectForm.id)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          }
         )
-      );
-      showToast("Proyek diperbarui.");
-    } else {
-      const newProject: CodingProject = {
-        id: generateId("proj"),
-        title,
-        description: description || null,
-        techStack: parsedStack,
-        status: synced.status,
-        progress: synced.progress,
-        repoUrl: repo || null,
-        demoUrl: demo || null,
-        targetDate: targetDate || null,
-        notes: [],
-        createdAt: now,
-        updatedAt: now,
-      };
-      updateProjects((prev) => [newProject, ...prev]);
-      setExpandedProjectId(newProject.id);
-      showToast("Proyek baru ditambahkan.");
+      : await codingApiRequest<CodingProject>("/api/coding/projects", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
     }
 
+    const saved = res.data;
+    if (projectForm.id) {
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === saved.id ? { ...saved, notes: p.notes ?? [] } : p
+        )
+      );
+      showToast(res.message ?? "Proyek diperbarui.");
+    } else {
+      const createdProject: CodingProject = { ...saved, notes: [] };
+      setProjects((prev) => [createdProject, ...prev]);
+      setExpandedProjectId(createdProject.id);
+      showToast(res.message ?? "Proyek baru ditambahkan.");
+    }
+
+    setSyncStatus("saved");
     setProjectForm(createEmptyProjectForm());
   };
 
@@ -445,11 +428,30 @@ export default function CodingPage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleDeleteProject = (id: string) => {
+  const handleDeleteProject = async (id: string) => {
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await codingApiRequest<{ id: string }>(
+      `/api/coding/projects/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
     const now = new Date().toISOString();
-    updateProjects((prev) => prev.filter((p) => p.id !== id));
+    setProjects((prev) => prev.filter((p) => p.id !== id));
     if (bugLogs.some((log) => log.projectId === id)) {
-      updateBugLogs((prev) =>
+      setBugLogs((prev) =>
         prev.map((log) =>
           log.projectId === id ? { ...log, projectId: null, updatedAt: now } : log
         )
@@ -466,14 +468,50 @@ export default function CodingPage() {
       delete next[id];
       return next;
     });
-    showToast("Proyek dihapus.");
+    setSyncStatus("saved");
+    showToast(res.message ?? "Proyek dihapus.");
+  };
+
+  const persistProjectProgressStatus = async (
+    id: string,
+    status: ProjectStatus,
+    progress: number
+  ) => {
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await codingApiRequest<CodingProject>(
+      `/api/coding/projects/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ status, progress }),
+      }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === res.data.id ? { ...res.data, notes: p.notes ?? [] } : p
+      )
+    );
+    setSyncStatus("saved");
   };
 
   const handleQuickProgressChange = (id: string, nextProgress: number) => {
     const safeProgress = Math.min(100, Math.max(0, Math.round(nextProgress)));
     const nextStatus = deriveStatusFromProgress(safeProgress);
 
-    updateProjects((prev) =>
+    setProjects((prev) =>
       prev.map((p) =>
         p.id === id
           ? {
@@ -485,52 +523,106 @@ export default function CodingPage() {
           : p
       )
     );
+
+    if (progressTimersRef.current[id]) {
+      window.clearTimeout(progressTimersRef.current[id]);
+    }
+    progressTimersRef.current[id] = window.setTimeout(() => {
+      delete progressTimersRef.current[id];
+      void persistProjectProgressStatus(id, nextStatus, safeProgress);
+    }, 350);
   };
 
   const handleQuickStatusChange = (id: string, status: ProjectStatus) => {
-    updateProjects((prev) =>
+    const current = projects.find((p) => p.id === id);
+    const nextProgress = syncProgressFromStatus(status, current?.progress ?? 0);
+
+    setProjects((prev) =>
       prev.map((p) =>
         p.id === id
           ? {
               ...p,
               status,
-              progress: syncProgressFromStatus(status, p.progress),
+              progress: nextProgress,
               updatedAt: new Date().toISOString(),
             }
           : p
       )
     );
+
+    if (progressTimersRef.current[id]) {
+      window.clearTimeout(progressTimersRef.current[id]);
+      delete progressTimersRef.current[id];
+    }
+    void persistProjectProgressStatus(id, status, nextProgress);
   };
 
-  const handleAddProjectNote = (projectId: string) => {
+  const handleAddProjectNote = async (projectId: string) => {
     const content = (noteDrafts[projectId] ?? "").trim();
     if (!content) return;
 
-    const newNote: CodingProjectNote = {
-      id: generateId("note"),
-      projectId,
-      date: today || getTodayDateString(),
-      content,
-      createdAt: new Date().toISOString(),
-    };
+    setSyncStatus("saving");
+    setErrorMessage(null);
 
-    updateProjects((prev) =>
+    const res = await codingApiRequest<CodingProjectNote>(
+      `/api/coding/projects/${encodeURIComponent(projectId)}/notes`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          date: today || getTodayDateString(),
+          content,
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setProjects((prev) =>
       prev.map((p) =>
         p.id === projectId
           ? {
               ...p,
-              notes: [newNote, ...(p.notes ?? [])],
+              notes: [res.data, ...(p.notes ?? [])],
               updatedAt: new Date().toISOString(),
             }
           : p
       )
     );
     setNoteDrafts((prev) => ({ ...prev, [projectId]: "" }));
-    showToast("Catatan belajar ditambahkan.");
+    setSyncStatus("saved");
+    showToast(res.message ?? "Catatan belajar ditambahkan.");
   };
 
-  const handleDeleteProjectNote = (projectId: string, noteId: string) => {
-    updateProjects((prev) =>
+  const handleDeleteProjectNote = async (projectId: string, noteId: string) => {
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await codingApiRequest<{ id: string }>(
+      `/api/coding/projects/${encodeURIComponent(projectId)}/notes?noteId=${encodeURIComponent(noteId)}`,
+      { method: "DELETE" }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setProjects((prev) =>
       prev.map((p) =>
         p.id === projectId
           ? {
@@ -541,6 +633,8 @@ export default function CodingPage() {
           : p
       )
     );
+    setSyncStatus("saved");
+    showToast(res.message ?? "Catatan belajar dihapus.");
   };
 
   // === Handlers: Bug & Solution Log + Tag Kustom ===
@@ -556,7 +650,7 @@ export default function CodingPage() {
     });
   };
 
-  const handleAddCustomTag = () => {
+  const handleAddCustomTag = async () => {
     const name = customTagInput.trim();
     if (!name) return;
 
@@ -571,28 +665,44 @@ export default function CodingPage() {
       return;
     }
 
-    const newTag: Tag = {
-      id: generateId("tag"),
-      name,
-      color: "emerald",
-    };
-    updateTags((prev) => [...prev, newTag]);
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await codingApiRequest<Tag>("/api/coding/tags", {
+      method: "POST",
+      body: JSON.stringify({ name, color: "emerald" }),
+    });
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    const newTag = res.data;
+    setTags((prev) => [...prev, newTag].sort((a, b) => a.name.localeCompare(b.name)));
     setBugForm((prev) => ({
       ...prev,
       selectedTagIds: [...prev.selectedTagIds, newTag.id],
     }));
     setCustomTagInput("");
-    showToast(`Tag "${name}" ditambahkan.`);
+    setSyncStatus("saved");
+    showToast(`Tag "${newTag.name}" ditambahkan.`);
   };
 
-  const handleSaveBugLog = (e: React.FormEvent) => {
+  const handleSaveBugLog = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
-      !bugForm.title.trim() ||
+      bugForm.title.trim().length < 2 ||
       !bugForm.errorMessage.trim() ||
       !bugForm.solution.trim()
     ) {
-      showToast("Judul, pesan error, dan solusi wajib diisi.");
+      showToast("Judul (min. 2 karakter), pesan error, dan solusi wajib diisi.");
       return;
     }
 
@@ -602,51 +712,72 @@ export default function CodingPage() {
       return;
     }
 
-    const selectedTags = tags.filter((t) =>
-      bugForm.selectedTagIds.includes(t.id)
-    );
-    const now = new Date().toISOString();
+    // Endpoint /api/coding/bugs menerima array nama tag (string[])
+    const selectedTagNames = tags
+      .filter((t) => bugForm.selectedTagIds.includes(t.id))
+      .map((t) => t.name);
 
-    if (bugForm.id) {
-      updateBugLogs((prev) =>
-        prev.map((log) =>
-          log.id === bugForm.id
-            ? {
-                ...log,
-                projectId: bugForm.projectId || null,
-                date: logDate,
-                title: bugForm.title.trim(),
-                errorMessage: bugForm.errorMessage.trim(),
-                rootCause: bugForm.rootCause.trim(),
-                solution: bugForm.solution.trim(),
-                codeLanguage: bugForm.codeLanguage || null,
-                codeSnippet: bugForm.codeSnippet.trim() || null,
-                tags: selectedTags,
-                updatedAt: now,
-              }
-            : log
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const payload = {
+      projectId: bugForm.projectId || null,
+      date: logDate,
+      title: bugForm.title.trim(),
+      errorMessage: bugForm.errorMessage.trim(),
+      rootCause: bugForm.rootCause.trim(),
+      solution: bugForm.solution.trim(),
+      codeLanguage: normalizeCodeLanguage(bugForm.codeLanguage),
+      codeSnippet: bugForm.codeSnippet.trim() || null,
+      tags: selectedTagNames,
+    };
+
+    const res = bugForm.id
+      ? await codingApiRequest<BugLog>(
+          `/api/coding/bugs/${encodeURIComponent(bugForm.id)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          }
         )
-      );
-      showToast("Catatan bug diperbarui.");
-    } else {
-      const newLog: BugLog = {
-        id: generateId("bug"),
-        projectId: bugForm.projectId || null,
-        date: logDate,
-        title: bugForm.title.trim(),
-        errorMessage: bugForm.errorMessage.trim(),
-        rootCause: bugForm.rootCause.trim(),
-        solution: bugForm.solution.trim(),
-        codeLanguage: bugForm.codeLanguage || null,
-        codeSnippet: bugForm.codeSnippet.trim() || null,
-        tags: selectedTags,
-        createdAt: now,
-        updatedAt: now,
-      };
-      updateBugLogs((prev) => [newLog, ...prev]);
-      showToast("Bug & solusi berhasil dicatat.");
+      : await codingApiRequest<BugLog>("/api/coding/bugs", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
     }
 
+    const saved = res.data;
+    setBugLogs((prev) =>
+      bugForm.id
+        ? prev.map((log) => (log.id === saved.id ? saved : log))
+        : [saved, ...prev]
+    );
+    // Sinkronkan jika ada tag baru yang dibuat oleh server
+    if (saved.tags.length > 0) {
+      setTags((prev) => {
+        const existingIds = new Set(prev.map((t) => t.id));
+        const added = saved.tags.filter((t) => !existingIds.has(t.id));
+        return added.length > 0
+          ? [...prev, ...added].sort((a, b) => a.name.localeCompare(b.name))
+          : prev;
+      });
+    }
+
+    setSyncStatus("saved");
+    showToast(
+      res.message ??
+        (bugForm.id ? "Catatan bug diperbarui." : "Bug & solusi berhasil dicatat.")
+    );
     setBugForm(createEmptyBugForm(today || getTodayDateString()));
   };
 
@@ -659,19 +790,39 @@ export default function CodingPage() {
       errorMessage: log.errorMessage,
       rootCause: log.rootCause,
       solution: log.solution,
-      codeLanguage: log.codeLanguage ?? "typescript",
+      codeLanguage: normalizeCodeLanguage(log.codeLanguage),
       codeSnippet: log.codeSnippet ?? "",
       selectedTagIds: log.tags.map((t) => t.id),
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleDeleteBugLog = (id: string) => {
-    updateBugLogs((prev) => prev.filter((log) => log.id !== id));
+  const handleDeleteBugLog = async (id: string) => {
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await codingApiRequest<{ id: string }>(
+      `/api/coding/bugs/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setBugLogs((prev) => prev.filter((log) => log.id !== id));
     if (bugForm.id === id) {
       setBugForm(createEmptyBugForm(today || getTodayDateString()));
     }
-    showToast("Catatan bug dihapus.");
+    setSyncStatus("saved");
+    showToast(res.message ?? "Catatan bug dihapus.");
   };
 
   const handleCopySnippet = async (snippet: string) => {
@@ -732,7 +883,24 @@ export default function CodingPage() {
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`rounded-full border px-3 py-1.5 font-medium ${
+                syncStatus === "saving" || syncStatus === "loading"
+                  ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                  : syncStatus === "error"
+                    ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/40 dark:text-rose-300"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+              }`}
+            >
+              {syncStatus === "loading"
+                ? "Memuat..."
+                : syncStatus === "saving"
+                  ? "Saving..."
+                  : syncStatus === "error"
+                    ? "Error"
+                    : "Saved"}
+            </span>
             <span className="rounded-full border border-stone-200 bg-white px-3 py-1.5 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">
               {projectSummary.total} Proyek ({projectSummary.completed} Selesai)
             </span>
@@ -744,6 +912,22 @@ export default function CodingPage() {
             </span>
           </div>
         </header>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"
+          >
+            <span>{errorMessage}</span>
+            <button
+              type="button"
+              onClick={() => void loadAllData()}
+              className="rounded-lg border border-rose-300 bg-white px-3 py-1 font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-stone-900 dark:text-rose-300 dark:hover:bg-rose-950"
+            >
+              Coba Lagi
+            </button>
+          </div>
+        )}
 
         {/* Tab Navigasi */}
         <nav

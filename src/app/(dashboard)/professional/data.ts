@@ -1,16 +1,16 @@
-import { getTodayDateString, addDays } from "@/lib/dates";
+import { addDays, getTodayDateString } from "@/lib/dates";
 import type {
+  ApiResponse,
   MoodLevel,
   PortfolioAchievement,
   ProfessionalCompass,
-  ProfessionalDailyLog,
 } from "@/types";
 
-export const STORAGE_KEYS = {
-  compass: "selaras:professional:compass:v1",
-  dailyLogs: "selaras:professional:daily-logs:v1",
-  achievements: "selaras:professional:achievements:v1",
-} as const;
+export type SyncStatus = "idle" | "loading" | "saving" | "saved" | "error";
+
+export type ApiCallResult<T> =
+  | { ok: true; data: T; message?: string }
+  | { ok: false; unauthorized: boolean; error: string };
 
 export const ENERGY_LABELS: Record<number, string> = {
   1: "Sangat Lelah",
@@ -34,13 +34,6 @@ export const MOOD_BADGE_STYLES: Record<MoodLevel, string> = {
 };
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const VALID_MOODS = new Set<MoodLevel>([
-  "GREAT",
-  "GOOD",
-  "OKAY",
-  "LOW",
-  "DRAINED",
-]);
 
 export function isValidDateString(value: unknown): value is string {
   if (typeof value !== "string" || !DATE_REGEX.test(value)) return false;
@@ -53,256 +46,109 @@ export function isValidDateString(value: unknown): value is string {
   );
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-export function createEmptyCompass(): ProfessionalCompass {
+export function createEmptyCompass(defaultToday = ""): ProfessionalCompass {
+  const startDate = isValidDateString(defaultToday) ? defaultToday : "";
+  const endDate = startDate ? addDays(startDate, 29) : "";
   return {
-    id: "compass-initial-1",
+    id: "",
     title: "Kompas 30 Hari — Fondasi Kerja Tenang & Terukur",
-    startDate: "",
-    endDate: "",
+    startDate,
+    endDate,
     isActive: true,
     technicalSkills: ["", "", ""],
     workAttitudes: ["", "", ""],
     initialFears: "",
-    closingLetter: "",
+    closingLetter: null,
     createdAt: "",
     updatedAt: "",
   };
 }
 
-export function parseStoredCompass(raw: unknown): ProfessionalCompass | null {
-  if (!isRecord(raw)) return null;
-  if (
-    typeof raw.id !== "string" ||
-    typeof raw.title !== "string" ||
-    !isValidDateString(raw.startDate) ||
-    !isValidDateString(raw.endDate) ||
-    typeof raw.isActive !== "boolean" ||
-    typeof raw.initialFears !== "string" ||
-    typeof raw.createdAt !== "string" ||
-    typeof raw.updatedAt !== "string"
-  ) {
-    return null;
-  }
-
-  const techSkills = Array.isArray(raw.technicalSkills)
-    ? raw.technicalSkills
-    : [];
-  const attitudes = Array.isArray(raw.workAttitudes) ? raw.workAttitudes : [];
-
-  return {
-    id: raw.id,
-    title: raw.title,
-    startDate: raw.startDate,
-    endDate: raw.endDate,
-    isActive: raw.isActive,
-    technicalSkills: [
-      typeof techSkills[0] === "string" ? techSkills[0] : "",
-      typeof techSkills[1] === "string" ? techSkills[1] : "",
-      typeof techSkills[2] === "string" ? techSkills[2] : "",
-    ],
-    workAttitudes: [
-      typeof attitudes[0] === "string" ? attitudes[0] : "",
-      typeof attitudes[1] === "string" ? attitudes[1] : "",
-      typeof attitudes[2] === "string" ? attitudes[2] : "",
-    ],
-    initialFears: raw.initialFears,
-    closingLetter:
-      typeof raw.closingLetter === "string" ? raw.closingLetter : null,
-    createdAt: raw.createdAt,
-    updatedAt: raw.updatedAt,
-  };
-}
-
-export function parseStoredDailyLogs(
-  raw: unknown
-): ProfessionalDailyLog[] | null {
-  if (!Array.isArray(raw)) return null;
-  if (raw.length === 0) return [];
-
-  const deduped = new Map<string, ProfessionalDailyLog>();
-  for (const item of raw) {
-    if (!isRecord(item)) continue;
-    if (
-      typeof item.id !== "string" ||
-      !isValidDateString(item.date) ||
-      typeof item.energyLevel !== "number" ||
-      !Number.isFinite(item.energyLevel) ||
-      typeof item.mood !== "string" ||
-      !VALID_MOODS.has(item.mood as MoodLevel) ||
-      typeof item.learnedToday !== "string" ||
-      typeof item.smallWin !== "string" ||
-      typeof item.hardMoment !== "string" ||
-      typeof item.improvementTomorrow !== "string" ||
-      typeof item.createdAt !== "string" ||
-      typeof item.updatedAt !== "string"
-    ) {
-      continue;
-    }
-
-    deduped.set(item.date, {
-      id: item.id,
-      date: item.date,
-      energyLevel: Math.min(5, Math.max(1, Math.round(item.energyLevel))),
-      mood: item.mood as MoodLevel,
-      learnedToday: item.learnedToday,
-      smallWin: item.smallWin,
-      hardMoment: item.hardMoment,
-      improvementTomorrow: item.improvementTomorrow,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-    });
-  }
-
-  return deduped.size > 0 ? Array.from(deduped.values()) : null;
-}
-
-export function parseStoredAchievements(
-  raw: unknown
-): PortfolioAchievement[] | null {
-  if (!Array.isArray(raw)) return null;
-  if (raw.length === 0) return [];
-
-  const valid: PortfolioAchievement[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) continue;
-    if (
-      typeof item.id !== "string" ||
-      typeof item.title !== "string" ||
-      !isValidDateString(item.date) ||
-      !Array.isArray(item.skillsUsed) ||
-      !item.skillsUsed.every((s) => typeof s === "string") ||
-      typeof item.measurableResult !== "string" ||
-      typeof item.createdAt !== "string" ||
-      typeof item.updatedAt !== "string"
-    ) {
-      continue;
-    }
-
-    valid.push({
-      id: item.id,
-      title: item.title,
-      roleOrContext:
-        typeof item.roleOrContext === "string" ? item.roleOrContext : null,
-      date: item.date,
-      skillsUsed: item.skillsUsed,
-      measurableResult: item.measurableResult,
-      link: typeof item.link === "string" ? item.link : null,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-    });
-  }
-
-  return valid.length > 0 ? valid : null;
-}
-
-export function createDefaultCompass(
-  today: string = getTodayDateString()
+export function normalizeCompassForUi(
+  compass: ProfessionalCompass
 ): ProfessionalCompass {
-  const startDate = addDays(today, -6);
-  const endDate = addDays(startDate, 29);
-  const now = new Date().toISOString();
-
   return {
-    id: "compass-initial-1",
-    title: "Kompas 30 Hari — Fondasi Kerja Tenang & Terukur",
-    startDate,
-    endDate,
-    isActive: true,
+    ...compass,
     technicalSkills: [
-      "Menulis komponen Next.js & TypeScript yang rapi dan mudah dirawat",
-      "Merancang struktur data & integrasi REST API yang konsisten",
-      "Dokumentasi teknis & code review yang jelas",
+      compass.technicalSkills?.[0] ?? "",
+      compass.technicalSkills?.[1] ?? "",
+      compass.technicalSkills?.[2] ?? "",
     ],
     workAttitudes: [
-      "Komunikasi proaktif sebelum muncul hambatan besar",
-      "Menjaga fokus kerja mendalam tanpa multitasking berlebihan",
-      "Menerima masukan dengan tenang dan objektif",
+      compass.workAttitudes?.[0] ?? "",
+      compass.workAttitudes?.[1] ?? "",
+      compass.workAttitudes?.[2] ?? "",
     ],
-    initialFears:
-      "Khawatir belum cukup cepat beradaptasi dengan ritme tim dan takut membuat kesalahan saat mengambil keputusan teknis secara mandiri.",
-    closingLetter:
-      "Untuk diriku di hari ke-30: ingat bahwa progres kecil yang konsisten jauh lebih berarti daripada kesempurnaan yang ditunda.",
-    createdAt: now,
-    updatedAt: now,
   };
 }
 
-export function createDefaultDailyLogs(
-  today: string = getTodayDateString()
-): ProfessionalDailyLog[] {
-  const now = new Date().toISOString();
+export async function professionalApiRequest<T>(
+  url: string,
+  init?: RequestInit
+): Promise<ApiCallResult<T>> {
+  try {
+    const headers = new Headers(init?.headers);
+    if (init?.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
 
-  return [
-    {
-      id: "prof-log-1",
-      date: addDays(today, -1),
-      energyLevel: 4,
-      mood: "GOOD",
-      learnedToday:
-        "Memisahkan tipe data kontrak bersama di awal membuat kolaborasi frontend dan backend jauh lebih minim konflik.",
-      smallWin:
-        "Menyelesaikan struktur halaman modul profesional tanpa menunda dan langsung menguji tampilan responsif di layar HP.",
-      hardMoment:
-        "Sempat bingung menentukan prioritas fitur agar antarmuka tetap minimalis dan tidak terasa penuh.",
-      improvementTomorrow:
-        "Buat daftar 3 prioritas utama sebelum membuka editor agar sesi pagi lebih terarah.",
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: "prof-log-2",
-      date: addDays(today, -3),
-      energyLevel: 3,
-      mood: "OKAY",
-      learnedToday:
-        "Menulis catatan singkat setelah rapat membantu mengingat keputusan penting dan tindak lanjut secara akurat.",
-      smallWin:
-        "Berani mengajukan pertanyaan klarifikasi di awal diskusi sehingga spesifikasi tugas menjadi lebih jelas.",
-      hardMoment:
-        "Energi menurun di sore hari karena jadwal diskusi yang berdekatan tanpa jeda istirahat.",
-      improvementTomorrow:
-        "Sisipkan jeda 10 menit tanpa layar setiap selesai 90 menit kerja fokus.",
-      createdAt: now,
-      updatedAt: now,
-    },
-  ];
-}
+    const res = await fetch(url, {
+      ...init,
+      headers,
+      credentials: "same-origin",
+    });
 
-export function createDefaultAchievements(
-  today: string = getTodayDateString()
-): PortfolioAchievement[] {
-  const now = new Date().toISOString();
+    if (res.status === 401) {
+      return {
+        ok: false,
+        unauthorized: true,
+        error: "Sesi berakhir. Mengarahkan ke halaman login...",
+      };
+    }
 
-  return [
-    {
-      id: "ach-1",
-      title: "Membangun Modul Jurnal Profesional & Portofolio Selaras",
-      roleOrContext: "Frontend Developer · Proyek Tim Selaras",
-      date: addDays(today, -2),
-      skillsUsed: ["Next.js", "TypeScript", "Tailwind CSS", "UI/UX Minimalis"],
-      measurableResult:
-        "Menyediakan 3 alur refleksi kerja (Kompas 30 Hari, Log Harian, dan Ekspor Portofolio) dengan dukungan Dark/Light Mode & responsif.",
-      link: "https://github.com",
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: "ach-2",
-      title: "Optimasi Alur Dokumentasi & Pelacakan Progres Mingguan",
-      roleOrContext: "Product Contributor · Magang",
-      date: addDays(today, -14),
-      skillsUsed: ["Dokumentasi Teknis", "Kolaborasi Tim", "Data Structuring"],
-      measurableResult:
-        "Memangkas waktu rekap laporan mingguan tim sebesar 40% melalui template pencapaian terstruktur.",
-      link: null,
-      createdAt: now,
-      updatedAt: now,
-    },
-  ];
+    let payload: ApiResponse<T> | null = null;
+    try {
+      payload = (await res.json()) as ApiResponse<T>;
+    } catch {
+      payload = null;
+    }
+
+    if (!payload) {
+      return {
+        ok: false,
+        unauthorized: false,
+        error: `Gagal memproses respons server (${res.status}).`,
+      };
+    }
+
+    if (!payload.success) {
+      if (payload.error.code === "UNAUTHORIZED") {
+        return {
+          ok: false,
+          unauthorized: true,
+          error: payload.error.message,
+        };
+      }
+
+      const firstDetail = payload.error.details
+        ? Object.values(payload.error.details).flat().find(Boolean)
+        : undefined;
+
+      return {
+        ok: false,
+        unauthorized: false,
+        error: firstDetail ?? payload.error.message ?? "Terjadi kesalahan.",
+      };
+    }
+
+    return { ok: true, data: payload.data, message: payload.message };
+  } catch {
+    return {
+      ok: false,
+      unauthorized: false,
+      error: "Tidak dapat terhubung ke server. Periksa koneksi Anda.",
+    };
+  }
 }
 
 export function formatDisplayDate(dateStr: string): string {
@@ -395,7 +241,6 @@ export function formatAchievementsForCv(items: PortfolioAchievement[]): string {
 function escapeCsvCell(raw: string): string {
   const normalized = raw.replace(/\r\n|\r|\n/g, " ");
   const trimmed = normalized.trim();
-  // Mencegah CSV formula injection di spreadsheet (termasuk leading tab/CR)
   const safe =
     /^[=+\-@\t\r]/.test(normalized) || /^[=+\-@\t\r]/.test(trimmed)
       ? `'${trimmed || normalized}`
@@ -422,7 +267,12 @@ export function buildAchievementsCsv(items: PortfolioAchievement[]): string {
     escapeCsvCell(item.link ?? ""),
   ]);
 
-  return "\uFEFF" + [headers.map(escapeCsvCell).join(","), ...rows.map((r) => r.join(","))].join("\n");
+  return (
+    "\uFEFF" +
+    [headers.map(escapeCsvCell).join(","), ...rows.map((r) => r.join(","))].join(
+      "\n"
+    )
+  );
 }
 
 export function isSafeHttpUrl(url: string): boolean {
@@ -432,11 +282,4 @@ export function isSafeHttpUrl(url: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function generateId(prefix: string): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `${prefix}-${crypto.randomUUID()}`;
-  }
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { addDays, getLastNDates, getTodayDateString } from "@/lib/dates";
 import {
   MOOD_OPTIONS,
@@ -13,26 +14,20 @@ import {
 } from "@/types";
 import {
   BUTTERFLY_HABIT_COLUMNS,
-  HABITS_STORAGE_KEYS,
+  HABIT_COLOR_OPTIONS,
   MOOD_BADGE_STYLES,
   type ButterflyHabitKey,
+  type HabitColorName,
+  type SyncStatus,
   buildChallengeDates,
   calculateButterflyStats,
-  calculateHabitStreak,
-  createDefaultAtomicHabits,
-  createDefaultAtomicLogs,
-  createDefaultBatteryLogs,
-  createDefaultButterflyChallenge,
   createEmptyButterflyChallenge,
   formatDisplayDate,
   formatShortDayLabel,
-  generateId,
   getBatteryTone,
+  getHabitColorStyles,
+  habitsApiRequest,
   isValidDateString,
-  parseStoredAtomicHabits,
-  parseStoredAtomicLogs,
-  parseStoredBatteryLogs,
-  parseStoredButterfly,
 } from "./data";
 
 type ActiveTab = "butterfly" | "atomic" | "battery";
@@ -62,142 +57,126 @@ function createEmptyBatteryForm(defaultDate = ""): BatteryFormState {
 }
 
 export default function HabitsPage() {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<ActiveTab>("butterfly");
-  const [hydrated, setHydrated] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>("loading");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [today, setToday] = useState("");
 
-  const dirtyButterflyRef = useRef(false);
-  const dirtyAtomicHabitsRef = useRef(false);
-  const dirtyAtomicLogsRef = useRef(false);
-  const dirtyBatteryLogsRef = useRef(false);
   const lastTodayRef = useRef("");
+  const butterflyNoteTimerRef = useRef<number | null>(null);
 
   const last7Dates = useMemo(
     () => (today ? getLastNDates(7, today) : []),
     [today]
   );
 
-  // State utama (diisi setelah mount di useEffect agar aman prerender)
+  // State utama dari REST API (/api/habits/*)
   const [challenge, setChallenge] = useState<SocialButterflyChallenge>(() =>
     createEmptyButterflyChallenge()
   );
   const [atomicHabits, setAtomicHabits] = useState<AtomicHabit[]>([]);
-  const [atomicLogs, setAtomicLogs] = useState<AtomicHabitLog[]>([]);
   const [batteryLogs, setBatteryLogs] = useState<SocialBatteryLog[]>([]);
-
-  const updateChallenge = (
-    updater: React.SetStateAction<SocialButterflyChallenge>
-  ) => {
-    dirtyButterflyRef.current = true;
-    setChallenge(updater);
-  };
-
-  const updateAtomicHabits = (updater: React.SetStateAction<AtomicHabit[]>) => {
-    dirtyAtomicHabitsRef.current = true;
-    setAtomicHabits(updater);
-  };
-
-  const updateAtomicLogs = (updater: React.SetStateAction<AtomicHabitLog[]>) => {
-    dirtyAtomicLogsRef.current = true;
-    setAtomicLogs(updater);
-  };
-
-  const updateBatteryLogs = (
-    updater: React.SetStateAction<SocialBatteryLog[]>
-  ) => {
-    dirtyBatteryLogsRef.current = true;
-    setBatteryLogs(updater);
-  };
 
   // State lokal: catatan hari terpilih pada Matriks Social Butterfly
   const [selectedButterflyDate, setSelectedButterflyDate] = useState<string>("");
 
-  // State lokal: tambah kebiasaan Atomic Habits
+  // State lokal: tambah kebiasaan Atomic Habits (warna memakai nama Tailwind)
   const [newHabitName, setNewHabitName] = useState("");
   const [newHabitCategory, setNewHabitCategory] = useState("");
   const [newHabitDesc, setNewHabitDesc] = useState("");
+  const [newHabitColor, setNewHabitColor] = useState<HabitColorName>("emerald");
 
   // State lokal: form Social Battery & Boundary Log
   const [batteryForm, setBatteryForm] = useState<BatteryFormState>(() =>
     createEmptyBatteryForm("")
   );
 
-  // Muat data dari localStorage secara aman di dalam useEffect (pola async siap migrasi ke API)
-  useEffect(() => {
-    let cancelled = false;
+  const loadAllData = useCallback(async () => {
+    setSyncStatus("loading");
+    setErrorMessage(null);
 
-    async function loadInitialData() {
-      await Promise.resolve();
-      if (cancelled) return;
+    const currentToday = getTodayDateString();
+    lastTodayRef.current = currentToday;
+    setToday(currentToday);
+    setSelectedButterflyDate((prev) => prev || currentToday);
+    setBatteryForm((prev) =>
+      prev.id || prev.date ? prev : { ...prev, date: currentToday }
+    );
 
-      const currentToday = getTodayDateString();
-      lastTodayRef.current = currentToday;
-      setToday(currentToday);
-      setSelectedButterflyDate((prev) => prev || currentToday);
-      setBatteryForm((prev) =>
-        prev.id || prev.date ? prev : { ...prev, date: currentToday }
-      );
+    const [butterflyRes, atomicRes, batteryRes] = await Promise.all([
+      habitsApiRequest<SocialButterflyChallenge[]>("/api/habits/butterfly"),
+      habitsApiRequest<AtomicHabit[]>("/api/habits/atomic"),
+      habitsApiRequest<SocialBatteryLog[]>("/api/habits/battery"),
+    ]);
 
-      let loadedButterfly: SocialButterflyChallenge | null = null;
-      try {
-        const savedButterfly = window.localStorage.getItem(
-          HABITS_STORAGE_KEYS.butterfly
-        );
-        if (savedButterfly) {
-          loadedButterfly = parseStoredButterfly(JSON.parse(savedButterfly));
-        }
-      } catch {
-        // Abaikan jika JSON butterfly rusak
-      }
-      setChallenge(loadedButterfly ?? createDefaultButterflyChallenge(currentToday));
-
-      let loadedHabits: AtomicHabit[] | null = null;
-      try {
-        const savedHabits = window.localStorage.getItem(
-          HABITS_STORAGE_KEYS.atomicHabits
-        );
-        if (savedHabits) {
-          loadedHabits = parseStoredAtomicHabits(JSON.parse(savedHabits));
-        }
-      } catch {
-        // Abaikan jika JSON atomic habits rusak
-      }
-      setAtomicHabits(loadedHabits ?? createDefaultAtomicHabits());
-
-      let loadedAtomicLogs: AtomicHabitLog[] | null = null;
-      try {
-        const savedAtomicLogs = window.localStorage.getItem(
-          HABITS_STORAGE_KEYS.atomicLogs
-        );
-        if (savedAtomicLogs) {
-          loadedAtomicLogs = parseStoredAtomicLogs(JSON.parse(savedAtomicLogs));
-        }
-      } catch {
-        // Abaikan jika JSON atomic logs rusak
-      }
-      setAtomicLogs(loadedAtomicLogs ?? createDefaultAtomicLogs(currentToday));
-
-      let loadedBattery: SocialBatteryLog[] | null = null;
-      try {
-        const savedBattery = window.localStorage.getItem(
-          HABITS_STORAGE_KEYS.batteryLogs
-        );
-        if (savedBattery) {
-          loadedBattery = parseStoredBatteryLogs(JSON.parse(savedBattery));
-        }
-      } catch {
-        // Abaikan jika JSON battery logs rusak
-      }
-      setBatteryLogs(loadedBattery ?? createDefaultBatteryLogs(currentToday));
-
-      setHydrated(true);
+    if (
+      (!butterflyRes.ok && butterflyRes.unauthorized) ||
+      (!atomicRes.ok && atomicRes.unauthorized) ||
+      (!batteryRes.ok && batteryRes.unauthorized)
+    ) {
+      router.replace("/login");
+      return;
     }
 
-    void loadInitialData();
+    const errors: string[] = [];
+
+    if (butterflyRes.ok) {
+      const activeChallenge =
+        butterflyRes.data.find((c) => c.isActive) ??
+        butterflyRes.data[0] ??
+        null;
+      setChallenge(
+        activeChallenge ?? createEmptyButterflyChallenge(currentToday)
+      );
+    } else {
+      errors.push(butterflyRes.error);
+    }
+
+    if (atomicRes.ok) {
+      setAtomicHabits(atomicRes.data);
+    } else {
+      errors.push(atomicRes.error);
+    }
+
+    if (batteryRes.ok) {
+      setBatteryLogs(batteryRes.data);
+    } else {
+      errors.push(batteryRes.error);
+    }
+
+    if (errors.length > 0) {
+      setSyncStatus("error");
+      setErrorMessage(errors[0]);
+    } else {
+      setSyncStatus("saved");
+    }
+  }, [router]);
+
+  // Muat data awal dari REST API
+  useEffect(() => {
+    let active = true;
+
+    async function init() {
+      await Promise.resolve();
+      if (!active) return;
+      await loadAllData();
+    }
+
+    void init();
 
     return () => {
-      cancelled = true;
+      active = false;
+    };
+  }, [loadAllData]);
+
+  // Bersihkan timer debounce catatan Social Butterfly saat unmount
+  useEffect(() => {
+    return () => {
+      if (butterflyNoteTimerRef.current) {
+        window.clearTimeout(butterflyNoteTimerRef.current);
+      }
     };
   }, []);
 
@@ -232,55 +211,6 @@ export default function HabitsPage() {
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, []);
-
-  // Simpan perubahan ke localStorage hanya setelah hidrasi dan ada aksi pengguna
-  useEffect(() => {
-    if (!hydrated || !dirtyButterflyRef.current) return;
-    try {
-      window.localStorage.setItem(
-        HABITS_STORAGE_KEYS.butterfly,
-        JSON.stringify(challenge)
-      );
-    } catch {
-      // Abaikan error kuota
-    }
-  }, [challenge, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated || !dirtyAtomicHabitsRef.current) return;
-    try {
-      window.localStorage.setItem(
-        HABITS_STORAGE_KEYS.atomicHabits,
-        JSON.stringify(atomicHabits)
-      );
-    } catch {
-      // Abaikan error kuota
-    }
-  }, [atomicHabits, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated || !dirtyAtomicLogsRef.current) return;
-    try {
-      window.localStorage.setItem(
-        HABITS_STORAGE_KEYS.atomicLogs,
-        JSON.stringify(atomicLogs)
-      );
-    } catch {
-      // Abaikan error kuota
-    }
-  }, [atomicLogs, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated || !dirtyBatteryLogsRef.current) return;
-    try {
-      window.localStorage.setItem(
-        HABITS_STORAGE_KEYS.batteryLogs,
-        JSON.stringify(batteryLogs)
-      );
-    } catch {
-      // Abaikan error kuota
-    }
-  }, [batteryLogs, hydrated]);
 
   useEffect(() => {
     if (!toast) return;
@@ -325,16 +255,14 @@ export default function HabitsPage() {
     [atomicHabits]
   );
 
-  // Kalkulasi ringkasan Atomic Habits hari ini
+  // Kalkulasi ringkasan Atomic Habits hari ini (dari last7Days milik API)
   const atomicTodaySummary = useMemo(() => {
     const total = activeAtomicHabits.length;
     const completed = activeAtomicHabits.filter((habit) =>
-      atomicLogs.some(
-        (l) => l.habitId === habit.id && l.date === today && l.completed
-      )
+      habit.last7Days?.some((day) => day.date === today && day.completed)
     ).length;
     return { total, completed };
-  }, [activeAtomicHabits, atomicLogs, today]);
+  }, [activeAtomicHabits, today]);
 
   // Baterai terbaru untuk header
   const latestBattery = useMemo(() => {
@@ -343,142 +271,366 @@ export default function HabitsPage() {
   }, [batteryLogs]);
 
   // === Handlers: Social Butterfly 30 Hari ===
-  const handleToggleButterflyCell = (date: string, key: ButterflyHabitKey) => {
-    if (!isValidDateString(date)) return;
-    updateChallenge((prev) => {
-      const existing = prev.logs.find((l) => l.date === date);
-      let nextLogs: SocialButterflyLog[];
+  const ensureChallengePersisted = async (
+    current: SocialButterflyChallenge
+  ): Promise<string | null> => {
+    if (current.id) return current.id;
 
-      if (existing) {
-        nextLogs = prev.logs.map((l) =>
-          l.date === date ? { ...l, [key]: !l[key] } : l
-        );
-      } else {
-        const created: SocialButterflyLog = {
-          id: generateId("sb-log"),
-          challengeId: prev.id,
-          date,
-          greetFirst: key === "greetFirst",
-          askOpenQuestion: key === "askOpenQuestion",
-          activeListening: key === "activeListening",
-          stayCalmEnergy: key === "stayCalmEnergy",
-          note: null,
-        };
-        nextLogs = [...prev.logs, created];
+    const startDate = current.startDate || today || getTodayDateString();
+    const endDate =
+      current.endDate && isValidDateString(current.endDate)
+        ? current.endDate
+        : addDays(startDate, 29);
+
+    const createdRes = await habitsApiRequest<SocialButterflyChallenge>(
+      "/api/habits/butterfly",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title: current.title.trim() || "Tantangan Social Butterfly 30 Hari",
+          startDate,
+          endDate,
+          isActive: true,
+        }),
       }
+    );
 
+    if (!createdRes.ok) {
+      if (createdRes.unauthorized) {
+        router.replace("/login");
+        return null;
+      }
+      setSyncStatus("error");
+      setErrorMessage(createdRes.error);
+      showToast(createdRes.error);
+      return null;
+    }
+
+    setChallenge(createdRes.data);
+    return createdRes.data.id;
+  };
+
+  const persistButterflyLog = async (
+    challengeId: string,
+    payload: {
+      date: string;
+      greetFirst: boolean;
+      askOpenQuestion: boolean;
+      activeListening: boolean;
+      stayCalmEnergy: boolean;
+      note: string | null;
+    }
+  ) => {
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await habitsApiRequest<SocialButterflyLog>(
+      "/api/habits/butterfly",
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          challengeId,
+          ...payload,
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    const savedLog = res.data;
+    setChallenge((prev) => {
+      const exists = prev.logs.some((l) => l.date === savedLog.date);
       return {
         ...prev,
-        logs: nextLogs,
+        id: challengeId,
+        logs: exists
+          ? prev.logs.map((l) => (l.date === savedLog.date ? savedLog : l))
+          : [...prev.logs, savedLog],
         updatedAt: new Date().toISOString(),
       };
     });
+    setSyncStatus("saved");
+  };
+
+  const handleToggleButterflyCell = async (
+    date: string,
+    key: ButterflyHabitKey
+  ) => {
+    if (!isValidDateString(date)) return;
+    const existing = challenge.logs.find((l) => l.date === date);
+    const nextPayload = {
+      date,
+      greetFirst:
+        key === "greetFirst"
+          ? !(existing?.greetFirst ?? false)
+          : (existing?.greetFirst ?? false),
+      askOpenQuestion:
+        key === "askOpenQuestion"
+          ? !(existing?.askOpenQuestion ?? false)
+          : (existing?.askOpenQuestion ?? false),
+      activeListening:
+        key === "activeListening"
+          ? !(existing?.activeListening ?? false)
+          : (existing?.activeListening ?? false),
+      stayCalmEnergy:
+        key === "stayCalmEnergy"
+          ? !(existing?.stayCalmEnergy ?? false)
+          : (existing?.stayCalmEnergy ?? false),
+      note: existing?.note ?? null,
+    };
+
+    // Optimistic update
+    setChallenge((prev) => {
+      const optimistic: SocialButterflyLog = {
+        id: existing?.id ?? `temp-${date}`,
+        challengeId: prev.id,
+        ...nextPayload,
+      };
+      const exists = prev.logs.some((l) => l.date === date);
+      return {
+        ...prev,
+        logs: exists
+          ? prev.logs.map((l) => (l.date === date ? optimistic : l))
+          : [...prev.logs, optimistic],
+      };
+    });
+
+    setSyncStatus("saving");
+    const challengeId = await ensureChallengePersisted(challenge);
+    if (!challengeId) return;
+    await persistButterflyLog(challengeId, nextPayload);
   };
 
   const handleUpdateButterflyNote = (date: string, note: string) => {
     if (!isValidDateString(date)) return;
-    updateChallenge((prev) => {
-      const existing = prev.logs.find((l) => l.date === date);
-      let nextLogs: SocialButterflyLog[];
+    const existing = challenge.logs.find((l) => l.date === date);
+    const nextPayload = {
+      date,
+      greetFirst: existing?.greetFirst ?? false,
+      askOpenQuestion: existing?.askOpenQuestion ?? false,
+      activeListening: existing?.activeListening ?? false,
+      stayCalmEnergy: existing?.stayCalmEnergy ?? false,
+      note: note || null,
+    };
 
-      if (existing) {
-        nextLogs = prev.logs.map((l) =>
-          l.date === date ? { ...l, note: note || null } : l
-        );
-      } else {
-        const created: SocialButterflyLog = {
-          id: generateId("sb-log"),
-          challengeId: prev.id,
-          date,
-          greetFirst: false,
-          askOpenQuestion: false,
-          activeListening: false,
-          stayCalmEnergy: false,
-          note: note || null,
-        };
-        nextLogs = [...prev.logs, created];
-      }
-
+    setChallenge((prev) => {
+      const optimistic: SocialButterflyLog = {
+        id: existing?.id ?? `temp-${date}`,
+        challengeId: prev.id,
+        ...nextPayload,
+      };
+      const exists = prev.logs.some((l) => l.date === date);
       return {
         ...prev,
-        logs: nextLogs,
-        updatedAt: new Date().toISOString(),
+        logs: exists
+          ? prev.logs.map((l) => (l.date === date ? optimistic : l))
+          : [...prev.logs, optimistic],
       };
     });
+
+    if (butterflyNoteTimerRef.current) {
+      window.clearTimeout(butterflyNoteTimerRef.current);
+    }
+    butterflyNoteTimerRef.current = window.setTimeout(() => {
+      void (async () => {
+        const challengeId = await ensureChallengePersisted(challenge);
+        if (!challengeId) return;
+        await persistButterflyLog(challengeId, nextPayload);
+      })();
+    }, 500);
   };
 
-  const handleChallengeStartDateChange = (newStart: string) => {
-    if (!isValidDateString(newStart)) return;
-    updateChallenge((prev) => ({
-      ...prev,
-      startDate: newStart,
-      endDate: addDays(newStart, 29),
-      updatedAt: new Date().toISOString(),
-    }));
-    setSelectedButterflyDate(newStart);
+  const handleCreateNewChallenge = async () => {
+    const title = challenge.title.trim();
+    if (title.length < 2) {
+      showToast("Judul tantangan minimal 2 karakter.");
+      return;
+    }
+
+    const startDate = challenge.startDate || today || getTodayDateString();
+    if (!isValidDateString(startDate)) {
+      showToast("Tanggal mulai tidak valid.");
+      return;
+    }
+
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await habitsApiRequest<SocialButterflyChallenge>(
+      "/api/habits/butterfly",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          startDate,
+          endDate: addDays(startDate, 29),
+          isActive: true,
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setChallenge(res.data);
+    setSelectedButterflyDate(res.data.startDate);
+    setSyncStatus("saved");
+    showToast(res.message ?? "Tantangan Social Butterfly baru dibuat.");
   };
 
   // === Handlers: Atomic Habits Tracker ===
-  const handleAddAtomicHabit = (e: React.FormEvent) => {
+  const handleAddAtomicHabit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newHabitName.trim()) {
       showToast("Nama kebiasaan wajib diisi.");
       return;
     }
 
-    const now = new Date().toISOString();
-    const nextSortOrder = Math.max(0, ...atomicHabits.map((h) => h.sortOrder)) + 1;
-    const newHabit: AtomicHabit = {
-      id: generateId("habit"),
-      name: newHabitName.trim(),
-      description: newHabitDesc.trim() || null,
-      category: newHabitCategory.trim() || null,
-      color: "emerald",
-      sortOrder: nextSortOrder,
-      isArchived: false,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const nextSortOrder =
+      Math.max(0, ...atomicHabits.map((h) => h.sortOrder)) + 1;
 
-    updateAtomicHabits((prev) => [...prev, newHabit]);
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await habitsApiRequest<AtomicHabit>("/api/habits/atomic", {
+      method: "POST",
+      body: JSON.stringify({
+        name: newHabitName.trim(),
+        description: newHabitDesc.trim() || null,
+        category: newHabitCategory.trim() || null,
+        color: newHabitColor,
+        sortOrder: nextSortOrder,
+        isArchived: false,
+      }),
+    });
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setAtomicHabits((prev) => [...prev, res.data]);
     setNewHabitName("");
     setNewHabitCategory("");
     setNewHabitDesc("");
-    showToast("Kebiasaan baru ditambahkan.");
+    setSyncStatus("saved");
+    showToast(res.message ?? "Kebiasaan baru ditambahkan.");
   };
 
-  const handleDeleteAtomicHabit = (habitId: string) => {
-    updateAtomicHabits((prev) => prev.filter((h) => h.id !== habitId));
-    if (atomicLogs.some((l) => l.habitId === habitId)) {
-      updateAtomicLogs((prev) => prev.filter((l) => l.habitId !== habitId));
-    }
-    showToast("Kebiasaan dihapus.");
-  };
+  const handleDeleteAtomicHabit = async (habitId: string) => {
+    setSyncStatus("saving");
+    setErrorMessage(null);
 
-  const handleToggleAtomicDay = (habitId: string, date: string) => {
-    if (!isValidDateString(date)) return;
-    updateAtomicLogs((prev) => {
-      const existing = prev.find(
-        (l) => l.habitId === habitId && l.date === date
-      );
-      if (existing) {
-        return prev.map((l) =>
-          l.id === existing.id ? { ...l, completed: !l.completed } : l
-        );
+    const res = await habitsApiRequest<{ id: string }>(
+      `/api/habits/atomic/${encodeURIComponent(habitId)}`,
+      { method: "DELETE" }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
       }
-      const created: AtomicHabitLog = {
-        id: generateId("alog"),
-        habitId,
-        date,
-        completed: true,
-        note: null,
-      };
-      return [...prev, created];
-    });
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setAtomicHabits((prev) => prev.filter((h) => h.id !== habitId));
+    setSyncStatus("saved");
+    showToast(res.message ?? "Kebiasaan dihapus.");
+  };
+
+  const handleToggleAtomicDay = async (habitId: string, date: string) => {
+    if (!isValidDateString(date)) return;
+    const habit = atomicHabits.find((h) => h.id === habitId);
+    const currentDone = Boolean(
+      habit?.last7Days?.some((d) => d.date === date && d.completed)
+    );
+    const nextCompleted = !currentDone;
+
+    // Optimistic update pada last7Days
+    setAtomicHabits((prev) =>
+      prev.map((h) => {
+        if (h.id !== habitId) return h;
+        const baseDays =
+          h.last7Days && h.last7Days.length > 0
+            ? h.last7Days
+            : last7Dates.map((d) => ({ date: d, completed: false }));
+        const nextDays = baseDays.map((d) =>
+          d.date === date ? { ...d, completed: nextCompleted } : d
+        );
+        return { ...h, last7Days: nextDays };
+      })
+    );
+
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await habitsApiRequest<AtomicHabitLog>(
+      "/api/habits/atomic/logs",
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          habitId,
+          date,
+          completed: nextCompleted,
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      await loadAllData();
+      return;
+    }
+
+    // Ambil ulang streak & last7Days terbaru dari server agar akurat >7 hari
+    const refreshRes = await habitsApiRequest<AtomicHabit[]>(
+      "/api/habits/atomic"
+    );
+    if (refreshRes.ok) {
+      setAtomicHabits(refreshRes.data);
+    } else if (refreshRes.unauthorized) {
+      router.replace("/login");
+      return;
+    }
+
+    setSyncStatus("saved");
   };
 
   // === Handlers: Social Battery & Boundary Log ===
-  const handleSaveBatteryLog = (e: React.FormEvent) => {
+  const handleSaveBatteryLog = async (e: React.FormEvent) => {
     e.preventDefault();
     const logDate = batteryForm.date || today || getTodayDateString();
     if (!isValidDateString(logDate)) {
@@ -486,75 +638,47 @@ export default function HabitsPage() {
       return;
     }
 
-    const now = new Date().toISOString();
+    setSyncStatus("saving");
+    setErrorMessage(null);
 
-    if (batteryForm.id) {
-      const conflict = batteryLogs.find(
-        (log) => log.date === logDate && log.id !== batteryForm.id
-      );
-      if (conflict) {
-        showToast(
-          "Sudah ada check-in pada tanggal tersebut. Pilih tanggal lain atau edit entri itu."
-        );
+    const res = await habitsApiRequest<SocialBatteryLog>("/api/habits/battery", {
+      method: "PUT",
+      body: JSON.stringify({
+        date: logDate,
+        batteryLevel: Math.min(
+          100,
+          Math.max(0, Math.round(batteryForm.batteryLevel))
+        ),
+        mood: batteryForm.mood,
+        energyDrainers: batteryForm.energyDrainers.trim(),
+        energyGainers: batteryForm.energyGainers.trim(),
+        boundaryKept: batteryForm.boundaryKept.trim(),
+        note: batteryForm.note.trim() || null,
+      }),
+    });
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
         return;
       }
-
-      updateBatteryLogs((prev) =>
-        prev.map((log) =>
-          log.id === batteryForm.id
-            ? {
-                ...log,
-                date: logDate,
-                batteryLevel: batteryForm.batteryLevel,
-                mood: batteryForm.mood,
-                energyDrainers: batteryForm.energyDrainers.trim(),
-                energyGainers: batteryForm.energyGainers.trim(),
-                boundaryKept: batteryForm.boundaryKept.trim(),
-                note: batteryForm.note.trim() || null,
-                updatedAt: now,
-              }
-            : log
-        )
-      );
-      showToast("Check-in Social Battery diperbarui.");
-    } else {
-      const existingOnDate = batteryLogs.find((log) => log.date === logDate);
-      if (existingOnDate) {
-        updateBatteryLogs((prev) =>
-          prev.map((log) =>
-            log.id === existingOnDate.id
-              ? {
-                  ...log,
-                  batteryLevel: batteryForm.batteryLevel,
-                  mood: batteryForm.mood,
-                  energyDrainers: batteryForm.energyDrainers.trim(),
-                  energyGainers: batteryForm.energyGainers.trim(),
-                  boundaryKept: batteryForm.boundaryKept.trim(),
-                  note: batteryForm.note.trim() || null,
-                  updatedAt: now,
-                }
-              : log
-          )
-        );
-        showToast("Check-in Social Battery pada tanggal ini diperbarui.");
-      } else {
-        const newLog: SocialBatteryLog = {
-          id: generateId("bat"),
-          date: logDate,
-          batteryLevel: batteryForm.batteryLevel,
-          mood: batteryForm.mood,
-          energyDrainers: batteryForm.energyDrainers.trim(),
-          energyGainers: batteryForm.energyGainers.trim(),
-          boundaryKept: batteryForm.boundaryKept.trim(),
-          note: batteryForm.note.trim() || null,
-          createdAt: now,
-          updatedAt: now,
-        };
-        updateBatteryLogs((prev) => [newLog, ...prev]);
-        showToast("Check-in Social Battery tersimpan.");
-      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
     }
 
+    const saved = res.data;
+    setBatteryLogs((prev) => {
+      const exists = prev.some((l) => l.id === saved.id || l.date === saved.date);
+      return exists
+        ? prev.map((l) =>
+            l.id === saved.id || l.date === saved.date ? saved : l
+          )
+        : [saved, ...prev];
+    });
+    setSyncStatus("saved");
+    showToast(res.message ?? "Check-in Social Battery tersimpan.");
     setBatteryForm(createEmptyBatteryForm(today || getTodayDateString()));
   };
 
@@ -572,12 +696,32 @@ export default function HabitsPage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleDeleteBatteryLog = (id: string) => {
-    updateBatteryLogs((prev) => prev.filter((l) => l.id !== id));
+  const handleDeleteBatteryLog = async (id: string) => {
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await habitsApiRequest<{ id: string }>(
+      `/api/habits/battery?id=${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setBatteryLogs((prev) => prev.filter((l) => l.id !== id));
     if (batteryForm.id === id) {
       setBatteryForm(createEmptyBatteryForm(today || getTodayDateString()));
     }
-    showToast("Check-in dihapus.");
+    setSyncStatus("saved");
+    showToast(res.message ?? "Check-in dihapus.");
   };
 
   const sortedBatteryLogs = useMemo(
@@ -619,7 +763,24 @@ export default function HabitsPage() {
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`rounded-full border px-3 py-1.5 font-medium ${
+                syncStatus === "saving" || syncStatus === "loading"
+                  ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                  : syncStatus === "error"
+                    ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/40 dark:text-rose-300"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+              }`}
+            >
+              {syncStatus === "loading"
+                ? "Memuat..."
+                : syncStatus === "saving"
+                  ? "Saving..."
+                  : syncStatus === "error"
+                    ? "Error"
+                    : "Saved"}
+            </span>
             <span className="rounded-full border border-stone-200 bg-white px-3 py-1.5 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">
               Butterfly: {butterflyStats.successRatePercent}%
             </span>
@@ -633,6 +794,22 @@ export default function HabitsPage() {
             </span>
           </div>
         </header>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"
+          >
+            <span>{errorMessage}</span>
+            <button
+              type="button"
+              onClick={() => void loadAllData()}
+              className="rounded-lg border border-rose-300 bg-white px-3 py-1 font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-stone-900 dark:text-rose-300 dark:hover:bg-rose-950"
+            >
+              Coba Lagi
+            </button>
+          </div>
+        )}
 
         {/* Tab Navigasi */}
         <nav
@@ -684,32 +861,48 @@ export default function HabitsPage() {
                     type="text"
                     value={challenge.title}
                     onChange={(e) =>
-                      updateChallenge((prev) => ({
+                      setChallenge((prev) => ({
                         ...prev,
                         title: e.target.value,
-                        updatedAt: new Date().toISOString(),
                       }))
                     }
                     className="mt-1.5 w-full rounded-xl border border-stone-200 bg-stone-50/70 px-3.5 py-2 text-base font-medium text-stone-900 outline-none focus:border-stone-400 focus:bg-white dark:border-stone-700 dark:bg-stone-950/60 dark:text-stone-100"
                   />
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="sb-start"
-                    className="block text-xs font-medium text-stone-500 dark:text-stone-400"
+                <div className="flex flex-wrap items-end gap-2">
+                  <div>
+                    <label
+                      htmlFor="sb-start"
+                      className="block text-xs font-medium text-stone-500 dark:text-stone-400"
+                    >
+                      Tanggal Mulai (30 Hari)
+                    </label>
+                    <input
+                      id="sb-start"
+                      type="date"
+                      value={challenge.startDate}
+                      onChange={(e) => {
+                        const nextStart = e.target.value;
+                        if (!isValidDateString(nextStart)) return;
+                        setChallenge((prev) => ({
+                          ...prev,
+                          startDate: nextStart,
+                          endDate: addDays(nextStart, 29),
+                        }));
+                        setSelectedButterflyDate(nextStart);
+                      }}
+                      className="mt-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-sm text-stone-800 outline-none focus:border-stone-400 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={syncStatus === "saving"}
+                    onClick={() => void handleCreateNewChallenge()}
+                    className="rounded-xl bg-stone-900 px-3.5 py-2 text-xs font-medium text-stone-50 transition hover:bg-stone-800 disabled:opacity-60 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-200"
                   >
-                    Tanggal Mulai (30 Hari)
-                  </label>
-                  <input
-                    id="sb-start"
-                    type="date"
-                    value={challenge.startDate}
-                    onChange={(e) =>
-                      handleChallengeStartDateChange(e.target.value)
-                    }
-                    className="mt-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-sm text-stone-800 outline-none focus:border-stone-400 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
-                  />
+                    {challenge.id ? "Mulai Siklus Baru" : "Simpan Tantangan"}
+                  </button>
                 </div>
               </div>
 
@@ -926,9 +1119,33 @@ export default function HabitsPage() {
                   placeholder="Pemicu atau catatan singkat (opsional)"
                   className="rounded-xl border border-stone-200 bg-stone-50/70 px-3.5 py-2 text-sm text-stone-900 outline-none focus:border-stone-400 focus:bg-white dark:border-stone-700 dark:bg-stone-950/60 dark:text-stone-100 sm:col-span-2"
                 />
+                <div className="flex items-center gap-1.5">
+                  {HABIT_COLOR_OPTIONS.map((opt) => {
+                    const selected = newHabitColor === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-label={`Warna ${opt.label}`}
+                        aria-pressed={selected}
+                        onClick={() => setNewHabitColor(opt.value)}
+                        className={`flex h-7 w-7 items-center justify-center rounded-full border transition ${
+                          selected
+                            ? "border-stone-900 ring-2 ring-stone-400 dark:border-stone-100 dark:ring-stone-600"
+                            : "border-stone-200 dark:border-stone-700"
+                        }`}
+                      >
+                        <span
+                          className={`h-4 w-4 rounded-full ${opt.dotClass}`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
                 <button
                   type="submit"
-                  className="rounded-xl bg-stone-900 px-4 py-2 text-sm font-medium text-stone-50 transition hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-200"
+                  disabled={syncStatus === "saving"}
+                  className="rounded-xl bg-stone-900 px-4 py-2 text-sm font-medium text-stone-50 transition hover:bg-stone-800 disabled:opacity-60 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-200 sm:col-span-3 sm:justify-self-end"
                 >
                   + Tambah Kebiasaan
                 </button>
@@ -944,11 +1161,12 @@ export default function HabitsPage() {
                 </div>
               ) : (
                 activeAtomicHabits.map((habit) => {
-                  const streak = calculateHabitStreak(
-                    habit.id,
-                    atomicLogs,
-                    today
-                  );
+                  const streak = habit.currentStreak ?? 0;
+                  const colorStyles = getHabitColorStyles(habit.color);
+                  const daysToRender =
+                    habit.last7Days && habit.last7Days.length > 0
+                      ? habit.last7Days
+                      : last7Dates.map((d) => ({ date: d, completed: false }));
 
                   return (
                     <article
@@ -958,6 +1176,10 @@ export default function HabitsPage() {
                       <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`h-2.5 w-2.5 rounded-full ${colorStyles.dotClass}`}
+                              aria-hidden="true"
+                            />
                             <h3 className="text-base font-semibold text-stone-900 dark:text-stone-100">
                               {habit.name}
                             </h3>
@@ -966,7 +1188,9 @@ export default function HabitsPage() {
                                 {habit.category}
                               </span>
                             )}
-                            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${colorStyles.badgeClass}`}
+                            >
                               Streak {streak} hari
                             </span>
                           </div>
@@ -980,13 +1204,8 @@ export default function HabitsPage() {
                         {/* Indikator 7 Hari Terakhir */}
                         <div className="flex flex-wrap items-center gap-3">
                           <div className="flex items-center gap-1.5">
-                            {last7Dates.map((date) => {
-                              const done = atomicLogs.some(
-                                (l) =>
-                                  l.habitId === habit.id &&
-                                  l.date === date &&
-                                  l.completed
-                              );
+                            {daysToRender.map((day) => {
+                              const { date, completed: done } = day;
                               const { weekday, dayNum } =
                                 formatShortDayLabel(date);
                               const isToday = date === today;
@@ -996,13 +1215,13 @@ export default function HabitsPage() {
                                   key={date}
                                   type="button"
                                   onClick={() =>
-                                    handleToggleAtomicDay(habit.id, date)
+                                    void handleToggleAtomicDay(habit.id, date)
                                   }
                                   aria-label={`${habit.name} pada ${date}`}
                                   aria-pressed={done}
                                   className={`flex w-10 flex-col items-center rounded-xl border py-1.5 text-[11px] transition ${
                                     done
-                                      ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-stone-950"
+                                      ? colorStyles.activeDayClass
                                       : isToday
                                         ? "border-stone-400 bg-stone-100 text-stone-800 dark:border-stone-500 dark:bg-stone-800 dark:text-stone-100"
                                         : "border-stone-200 bg-stone-50 text-stone-500 hover:border-stone-400 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-400"
@@ -1021,7 +1240,7 @@ export default function HabitsPage() {
 
                           <button
                             type="button"
-                            onClick={() => handleDeleteAtomicHabit(habit.id)}
+                            onClick={() => void handleDeleteAtomicHabit(habit.id)}
                             className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
                           >
                             Hapus

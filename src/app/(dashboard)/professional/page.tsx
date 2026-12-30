@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { addDays, getTodayDateString } from "@/lib/dates";
 import {
   MOOD_OPTIONS,
@@ -12,22 +13,17 @@ import {
 import {
   ENERGY_LABELS,
   MOOD_BADGE_STYLES,
-  STORAGE_KEYS,
+  type SyncStatus,
   buildAchievementsCsv,
   calculateCompassProgress,
-  createDefaultAchievements,
-  createDefaultCompass,
-  createDefaultDailyLogs,
   createEmptyCompass,
   formatAchievementAsCvBullet,
   formatAchievementsForCv,
   formatDisplayDate,
-  generateId,
   isSafeHttpUrl,
   isValidDateString,
-  parseStoredAchievements,
-  parseStoredCompass,
-  parseStoredDailyLogs,
+  normalizeCompassForUi,
+  professionalApiRequest,
 } from "./data";
 
 type ActiveTab = "compass" | "daily" | "portfolio";
@@ -79,17 +75,15 @@ function createEmptyAchievementForm(defaultDate = ""): AchievementFormState {
 }
 
 export default function ProfessionalPage() {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<ActiveTab>("compass");
-  const [hydrated, setHydrated] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>("loading");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [today, setToday] = useState("");
-
-  const dirtyCompassRef = useRef(false);
-  const dirtyDailyLogsRef = useRef(false);
-  const dirtyAchievementsRef = useRef(false);
   const lastTodayRef = useRef("");
 
-  // State utama (diisi setelah mount di useEffect agar aman prerender)
+  // State utama dari REST API (/api/professional/*)
   const [compass, setCompass] = useState<ProfessionalCompass>(() =>
     createEmptyCompass()
   );
@@ -99,22 +93,7 @@ export default function ProfessionalPage() {
   const updateCompass = (
     updater: React.SetStateAction<ProfessionalCompass>
   ) => {
-    dirtyCompassRef.current = true;
     setCompass(updater);
-  };
-
-  const updateDailyLogs = (
-    updater: React.SetStateAction<ProfessionalDailyLog[]>
-  ) => {
-    dirtyDailyLogsRef.current = true;
-    setDailyLogs(updater);
-  };
-
-  const updateAchievements = (
-    updater: React.SetStateAction<PortfolioAchievement[]>
-  ) => {
-    dirtyAchievementsRef.current = true;
-    setAchievements(updater);
   };
 
   // Form state untuk Log Harian
@@ -132,72 +111,89 @@ export default function ProfessionalPage() {
   const [portfolioSearch, setPortfolioSearch] = useState("");
   const [linkError, setLinkError] = useState<string | null>(null);
 
-  // Muat data dari localStorage secara aman di dalam useEffect (pola async siap migrasi ke fetch API)
-  useEffect(() => {
-    let cancelled = false;
+  const loadAllData = useCallback(async () => {
+    setSyncStatus("loading");
+    setErrorMessage(null);
 
-    async function loadInitialData() {
-      await Promise.resolve();
-      if (cancelled) return;
+    const currentToday = getTodayDateString();
+    lastTodayRef.current = currentToday;
+    setToday(currentToday);
+    setDailyForm((prev) =>
+      prev.id || prev.date ? prev : { ...prev, date: currentToday }
+    );
+    setAchievementForm((prev) =>
+      prev.id || prev.date ? prev : { ...prev, date: currentToday }
+    );
 
-      const currentToday = getTodayDateString();
-      lastTodayRef.current = currentToday;
-      setToday(currentToday);
-      setDailyForm((prev) =>
-        prev.id || prev.date ? prev : { ...prev, date: currentToday }
-      );
-      setAchievementForm((prev) =>
-        prev.id || prev.date ? prev : { ...prev, date: currentToday }
-      );
+    const [compassRes, logsRes, achievementsRes] = await Promise.all([
+      professionalApiRequest<ProfessionalCompass[]>(
+        "/api/professional/compass"
+      ),
+      professionalApiRequest<ProfessionalDailyLog[]>("/api/professional/logs"),
+      professionalApiRequest<PortfolioAchievement[]>(
+        "/api/professional/achievements"
+      ),
+    ]);
 
-      let loadedCompass: ProfessionalCompass | null = null;
-      try {
-        const savedCompass = window.localStorage.getItem(STORAGE_KEYS.compass);
-        if (savedCompass) {
-          loadedCompass = parseStoredCompass(JSON.parse(savedCompass));
-        }
-      } catch {
-        // Abaikan jika JSON compass rusak
-      }
-      setCompass(loadedCompass ?? createDefaultCompass(currentToday));
-
-      let loadedLogs: ProfessionalDailyLog[] | null = null;
-      try {
-        const savedLogs = window.localStorage.getItem(STORAGE_KEYS.dailyLogs);
-        if (savedLogs) {
-          loadedLogs = parseStoredDailyLogs(JSON.parse(savedLogs));
-        }
-      } catch {
-        // Abaikan jika JSON daily logs rusak
-      }
-      setDailyLogs(loadedLogs ?? createDefaultDailyLogs(currentToday));
-
-      let loadedAchievements: PortfolioAchievement[] | null = null;
-      try {
-        const savedAchievements = window.localStorage.getItem(
-          STORAGE_KEYS.achievements
-        );
-        if (savedAchievements) {
-          loadedAchievements = parseStoredAchievements(
-            JSON.parse(savedAchievements)
-          );
-        }
-      } catch {
-        // Abaikan jika JSON achievements rusak
-      }
-      setAchievements(
-        loadedAchievements ?? createDefaultAchievements(currentToday)
-      );
-
-      setHydrated(true);
+    if (
+      (!compassRes.ok && compassRes.unauthorized) ||
+      (!logsRes.ok && logsRes.unauthorized) ||
+      (!achievementsRes.ok && achievementsRes.unauthorized)
+    ) {
+      router.replace("/login");
+      return;
     }
 
-    void loadInitialData();
+    const errors: string[] = [];
+
+    if (compassRes.ok) {
+      const activeCompass =
+        compassRes.data.find((c) => c.isActive) ?? compassRes.data[0] ?? null;
+      setCompass(
+        activeCompass
+          ? normalizeCompassForUi(activeCompass)
+          : createEmptyCompass(currentToday)
+      );
+    } else {
+      errors.push(compassRes.error);
+    }
+
+    if (logsRes.ok) {
+      setDailyLogs(logsRes.data);
+    } else {
+      errors.push(logsRes.error);
+    }
+
+    if (achievementsRes.ok) {
+      setAchievements(achievementsRes.data);
+    } else {
+      errors.push(achievementsRes.error);
+    }
+
+    if (errors.length > 0) {
+      setSyncStatus("error");
+      setErrorMessage(errors[0]);
+    } else {
+      setSyncStatus("saved");
+    }
+  }, [router]);
+
+  // Muat data awal dari REST API
+  useEffect(() => {
+    let active = true;
+
+    async function init() {
+      await Promise.resolve();
+      if (!active) return;
+      await loadAllData();
+    }
+
+    void init();
 
     return () => {
-      cancelled = true;
+      active = false;
     };
-  }, []);
+  }, [loadAllData]);
 
   // Perbarui tanggal `today` jika tab dibiarkan terbuka melewati tengah malam WIB
   useEffect(() => {
@@ -232,40 +228,6 @@ export default function ProfessionalPage() {
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, []);
-
-  // Simpan perubahan ke localStorage hanya setelah hidrasi dan ada aksi pengguna
-  useEffect(() => {
-    if (!hydrated || !dirtyCompassRef.current) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.compass, JSON.stringify(compass));
-    } catch {
-      // Abaikan error kuota penyimpanan
-    }
-  }, [compass, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated || !dirtyDailyLogsRef.current) return;
-    try {
-      window.localStorage.setItem(
-        STORAGE_KEYS.dailyLogs,
-        JSON.stringify(dailyLogs)
-      );
-    } catch {
-      // Abaikan error kuota penyimpanan
-    }
-  }, [dailyLogs, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated || !dirtyAchievementsRef.current) return;
-    try {
-      window.localStorage.setItem(
-        STORAGE_KEYS.achievements,
-        JSON.stringify(achievements)
-      );
-    } catch {
-      // Abaikan error kuota penyimpanan
-    }
-  }, [achievements, hydrated]);
 
   // Hilangkan notifikasi toast otomatis
   useEffect(() => {
@@ -358,14 +320,74 @@ export default function ProfessionalPage() {
     }));
   };
 
-  const handleSaveCompass = (e: React.FormEvent) => {
+  const handleSaveCompass = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateCompass((prev) => ({ ...prev, updatedAt: new Date().toISOString() }));
-    showToast("Kompas 30 Hari berhasil disimpan.");
+    const title = compass.title.trim();
+    if (title.length < 2) {
+      showToast("Judul kompas minimal 2 karakter.");
+      return;
+    }
+
+    const startDate = compass.startDate || today || getTodayDateString();
+    const endDate =
+      compass.endDate && isValidDateString(compass.endDate)
+        ? compass.endDate
+        : addDays(startDate, 29);
+
+    if (!isValidDateString(startDate) || !isValidDateString(endDate)) {
+      showToast("Format tanggal kompas tidak valid.");
+      return;
+    }
+
+    const technicalSkills = compass.technicalSkills
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    const workAttitudes = compass.workAttitudes
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 3);
+
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const hasExisting = Boolean(compass.id);
+    const res = await professionalApiRequest<ProfessionalCompass>(
+      "/api/professional/compass",
+      {
+        method: hasExisting ? "PATCH" : "POST",
+        body: JSON.stringify({
+          ...(hasExisting ? { id: compass.id } : {}),
+          title,
+          startDate,
+          endDate,
+          isActive: true,
+          technicalSkills,
+          workAttitudes,
+          initialFears: compass.initialFears.trim(),
+          closingLetter: compass.closingLetter?.trim() || null,
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setCompass(normalizeCompassForUi(res.data));
+    setSyncStatus("saved");
+    showToast(res.message ?? "Kompas 30 Hari berhasil disimpan.");
   };
 
   // === Handlers: Log Harian Profesional ===
-  const handleSaveDailyLog = (e: React.FormEvent) => {
+  const handleSaveDailyLog = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
       !dailyForm.learnedToday.trim() &&
@@ -383,75 +405,55 @@ export default function ProfessionalPage() {
       return;
     }
 
-    const now = new Date().toISOString();
+    setSyncStatus("saving");
+    setErrorMessage(null);
 
-    if (dailyForm.id) {
-      const conflict = dailyLogs.find(
-        (log) => log.date === logDate && log.id !== dailyForm.id
-      );
-      if (conflict) {
-        showToast(
-          "Sudah ada log harian pada tanggal tersebut. Pilih tanggal lain atau edit entri itu."
+    const payload = {
+      date: logDate,
+      energyLevel: dailyForm.energyLevel,
+      mood: dailyForm.mood,
+      learnedToday: dailyForm.learnedToday.trim(),
+      smallWin: dailyForm.smallWin.trim(),
+      hardMoment: dailyForm.hardMoment.trim(),
+      improvementTomorrow: dailyForm.improvementTomorrow.trim(),
+    };
+
+    const res = dailyForm.id
+      ? await professionalApiRequest<ProfessionalDailyLog>(
+          `/api/professional/logs/${encodeURIComponent(dailyForm.id)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          }
+        )
+      : await professionalApiRequest<ProfessionalDailyLog>(
+          "/api/professional/logs",
+          {
+            method: "POST",
+            body: JSON.stringify(payload),
+          }
         );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
         return;
       }
-
-      updateDailyLogs((prev) =>
-        prev.map((log) =>
-          log.id === dailyForm.id
-            ? {
-                ...log,
-                date: logDate,
-                energyLevel: dailyForm.energyLevel,
-                mood: dailyForm.mood,
-                learnedToday: dailyForm.learnedToday.trim(),
-                smallWin: dailyForm.smallWin.trim(),
-                hardMoment: dailyForm.hardMoment.trim(),
-                improvementTomorrow: dailyForm.improvementTomorrow.trim(),
-                updatedAt: now,
-              }
-            : log
-        )
-      );
-      showToast("Log harian berhasil diperbarui.");
-    } else {
-      const existingOnDate = dailyLogs.find((log) => log.date === logDate);
-      if (existingOnDate) {
-        updateDailyLogs((prev) =>
-          prev.map((log) =>
-            log.id === existingOnDate.id
-              ? {
-                  ...log,
-                  energyLevel: dailyForm.energyLevel,
-                  mood: dailyForm.mood,
-                  learnedToday: dailyForm.learnedToday.trim(),
-                  smallWin: dailyForm.smallWin.trim(),
-                  hardMoment: dailyForm.hardMoment.trim(),
-                  improvementTomorrow: dailyForm.improvementTomorrow.trim(),
-                  updatedAt: now,
-                }
-              : log
-          )
-        );
-        showToast("Log harian pada tanggal ini diperbarui.");
-      } else {
-        const newLog: ProfessionalDailyLog = {
-          id: generateId("prof-log"),
-          date: logDate,
-          energyLevel: dailyForm.energyLevel,
-          mood: dailyForm.mood,
-          learnedToday: dailyForm.learnedToday.trim(),
-          smallWin: dailyForm.smallWin.trim(),
-          hardMoment: dailyForm.hardMoment.trim(),
-          improvementTomorrow: dailyForm.improvementTomorrow.trim(),
-          createdAt: now,
-          updatedAt: now,
-        };
-        updateDailyLogs((prev) => [newLog, ...prev]);
-        showToast("Log harian berhasil disimpan.");
-      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
     }
 
+    const saved = res.data;
+    setDailyLogs((prev) => {
+      const exists = prev.some((l) => l.id === saved.id);
+      return exists
+        ? prev.map((l) => (l.id === saved.id ? saved : l))
+        : [saved, ...prev];
+    });
+    setSyncStatus("saved");
+    showToast(res.message ?? "Log harian berhasil disimpan.");
     setDailyForm(createEmptyDailyLogForm(today || getTodayDateString()));
   };
 
@@ -469,9 +471,28 @@ export default function ProfessionalPage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleDeleteDailyLog = (id: string) => {
+  const handleDeleteDailyLog = async (id: string) => {
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await professionalApiRequest<{ id: string }>(
+      `/api/professional/logs/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
     const nextLogs = dailyLogs.filter((log) => log.id !== id);
-    updateDailyLogs(nextLogs);
+    setDailyLogs(nextLogs);
     if (
       monthFilter !== "ALL" &&
       !nextLogs.some((log) => log.date.startsWith(monthFilter))
@@ -481,16 +502,20 @@ export default function ProfessionalPage() {
     if (dailyForm.id === id) {
       setDailyForm(createEmptyDailyLogForm(today || getTodayDateString()));
     }
-    showToast("Log harian dihapus.");
+    setSyncStatus("saved");
+    showToast(res.message ?? "Log harian dihapus.");
   };
 
   // === Handlers: Portofolio & Pencapaian ===
-  const handleSaveAchievement = (e: React.FormEvent) => {
+  const handleSaveAchievement = async (e: React.FormEvent) => {
     e.preventDefault();
     setLinkError(null);
 
-    if (!achievementForm.title.trim() || !achievementForm.measurableResult.trim()) {
-      showToast("Judul pencapaian dan hasil terukur wajib diisi.");
+    if (
+      achievementForm.title.trim().length < 2 ||
+      achievementForm.measurableResult.trim().length < 2
+    ) {
+      showToast("Judul pencapaian dan hasil terukur minimal 2 karakter.");
       return;
     }
 
@@ -509,43 +534,61 @@ export default function ProfessionalPage() {
     const parsedSkills = achievementForm.skillsInput
       .split(",")
       .map((s) => s.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, 15);
 
-    const now = new Date().toISOString();
+    setSyncStatus("saving");
+    setErrorMessage(null);
 
-    if (achievementForm.id) {
-      updateAchievements((prev) =>
-        prev.map((item) =>
-          item.id === achievementForm.id
-            ? {
-                ...item,
-                title: achievementForm.title.trim(),
-                roleOrContext: achievementForm.roleOrContext.trim() || null,
-                date: achDate,
-                skillsUsed: parsedSkills,
-                measurableResult: achievementForm.measurableResult.trim(),
-                link: trimmedLink || null,
-                updatedAt: now,
-              }
-            : item
+    const payload = {
+      title: achievementForm.title.trim(),
+      roleOrContext: achievementForm.roleOrContext.trim() || null,
+      date: achDate,
+      skillsUsed: parsedSkills,
+      measurableResult: achievementForm.measurableResult.trim(),
+      link: trimmedLink || null,
+    };
+
+    const res = achievementForm.id
+      ? await professionalApiRequest<PortfolioAchievement>(
+          `/api/professional/achievements/${encodeURIComponent(achievementForm.id)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          }
         )
-      );
-      showToast("Pencapaian diperbarui.");
-    } else {
-      const newItem: PortfolioAchievement = {
-        id: generateId("ach"),
-        title: achievementForm.title.trim(),
-        roleOrContext: achievementForm.roleOrContext.trim() || null,
-        date: achDate,
-        skillsUsed: parsedSkills,
-        measurableResult: achievementForm.measurableResult.trim(),
-        link: trimmedLink || null,
-        createdAt: now,
-        updatedAt: now,
-      };
-      updateAchievements((prev) => [newItem, ...prev]);
-      showToast("Pencapaian ditambahkan ke portofolio.");
+      : await professionalApiRequest<PortfolioAchievement>(
+          "/api/professional/achievements",
+          {
+            method: "POST",
+            body: JSON.stringify(payload),
+          }
+        );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
     }
+
+    const saved = res.data;
+    setAchievements((prev) =>
+      achievementForm.id
+        ? prev.map((item) => (item.id === saved.id ? saved : item))
+        : [saved, ...prev]
+    );
+    setSyncStatus("saved");
+    showToast(
+      res.message ??
+        (achievementForm.id
+          ? "Pencapaian diperbarui."
+          : "Pencapaian ditambahkan ke portofolio.")
+    );
 
     setAchievementForm(
       createEmptyAchievementForm(today || getTodayDateString())
@@ -566,14 +609,34 @@ export default function ProfessionalPage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleDeleteAchievement = (id: string) => {
-    updateAchievements((prev) => prev.filter((item) => item.id !== id));
+  const handleDeleteAchievement = async (id: string) => {
+    setSyncStatus("saving");
+    setErrorMessage(null);
+
+    const res = await professionalApiRequest<{ id: string }>(
+      `/api/professional/achievements/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+
+    if (!res.ok) {
+      if (res.unauthorized) {
+        router.replace("/login");
+        return;
+      }
+      setSyncStatus("error");
+      setErrorMessage(res.error);
+      showToast(res.error);
+      return;
+    }
+
+    setAchievements((prev) => prev.filter((item) => item.id !== id));
     if (achievementForm.id === id) {
       setAchievementForm(
         createEmptyAchievementForm(today || getTodayDateString())
       );
     }
-    showToast("Pencapaian dihapus.");
+    setSyncStatus("saved");
+    showToast(res.message ?? "Pencapaian dihapus.");
   };
 
   const copyTextToClipboard = async (text: string, successMessage: string) => {
@@ -669,8 +732,25 @@ export default function ProfessionalPage() {
             </p>
           </div>
 
-          {/* Ringkasan Singkat */}
-          <div className="flex flex-wrap gap-2 text-xs">
+          {/* Ringkasan Singkat & Status Sinkronisasi */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`rounded-full border px-3 py-1.5 font-medium ${
+                syncStatus === "saving" || syncStatus === "loading"
+                  ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                  : syncStatus === "error"
+                    ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/40 dark:text-rose-300"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+              }`}
+            >
+              {syncStatus === "loading"
+                ? "Memuat..."
+                : syncStatus === "saving"
+                  ? "Saving..."
+                  : syncStatus === "error"
+                    ? "Error"
+                    : "Saved"}
+            </span>
             <span className="rounded-full border border-stone-200 bg-white px-3 py-1.5 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">
               Kompas: Hari {compassProgress.currentDay}/{compassProgress.totalDays}
             </span>
@@ -682,6 +762,22 @@ export default function ProfessionalPage() {
             </span>
           </div>
         </header>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"
+          >
+            <span>{errorMessage}</span>
+            <button
+              type="button"
+              onClick={() => void loadAllData()}
+              className="rounded-lg border border-rose-300 bg-white px-3 py-1 font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-stone-900 dark:text-rose-300 dark:hover:bg-rose-950"
+            >
+              Coba Lagi
+            </button>
+          </div>
+        )}
 
         {/* Tab Navigasi */}
         <nav
@@ -910,13 +1006,14 @@ export default function ProfessionalPage() {
 
               <div className="mt-6 flex items-center justify-between border-t border-stone-100 pt-4 dark:border-stone-800">
                 <p className="text-xs text-stone-500 dark:text-stone-400">
-                  Data tersimpan otomatis secara lokal di browser.
+                  Klik &ldquo;Simpan Kompas&rdquo; untuk menyimpan perubahan ke server.
                 </p>
                 <button
                   type="submit"
-                  className="rounded-xl bg-stone-900 px-5 py-2.5 text-sm font-medium text-stone-50 transition hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-200"
+                  disabled={syncStatus === "saving"}
+                  className="rounded-xl bg-stone-900 px-5 py-2.5 text-sm font-medium text-stone-50 transition hover:bg-stone-800 disabled:opacity-60 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-200"
                 >
-                  Simpan Kompas
+                  {syncStatus === "saving" ? "Menyimpan..." : "Simpan Kompas"}
                 </button>
               </div>
             </form>

@@ -1,19 +1,16 @@
-import { addDays, getLastNDates, getTodayDateString } from "@/lib/dates";
+import { addDays } from "@/lib/dates";
 import type {
-  AtomicHabit,
-  AtomicHabitLog,
+  ApiResponse,
   MoodLevel,
-  SocialBatteryLog,
   SocialButterflyChallenge,
   SocialButterflyLog,
 } from "@/types";
 
-export const HABITS_STORAGE_KEYS = {
-  butterfly: "selaras:habits:social-butterfly:v1",
-  atomicHabits: "selaras:habits:atomic-habits:v1",
-  atomicLogs: "selaras:habits:atomic-logs:v1",
-  batteryLogs: "selaras:habits:social-battery:v1",
-} as const;
+export type SyncStatus = "idle" | "loading" | "saving" | "saved" | "error";
+
+export type ApiCallResult<T> =
+  | { ok: true; data: T; message?: string }
+  | { ok: false; unauthorized: boolean; error: string };
 
 export const BUTTERFLY_HABIT_COLUMNS = [
   { key: "greetFirst", label: "Sapa Duluan", short: "Sapa" },
@@ -36,6 +33,72 @@ export const BUTTERFLY_HABIT_COLUMNS = [
 
 export type ButterflyHabitKey = (typeof BUTTERFLY_HABIT_COLUMNS)[number]["key"];
 
+export const HABIT_COLOR_OPTIONS = [
+  {
+    value: "emerald",
+    label: "Emerald",
+    dotClass: "bg-emerald-500",
+    activeDayClass:
+      "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-stone-950",
+    badgeClass:
+      "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300",
+  },
+  {
+    value: "teal",
+    label: "Teal",
+    dotClass: "bg-teal-500",
+    activeDayClass:
+      "border-teal-600 bg-teal-600 text-white dark:border-teal-500 dark:bg-teal-500 dark:text-stone-950",
+    badgeClass:
+      "bg-teal-50 text-teal-700 dark:bg-teal-950/50 dark:text-teal-300",
+  },
+  {
+    value: "sky",
+    label: "Sky",
+    dotClass: "bg-sky-500",
+    activeDayClass:
+      "border-sky-600 bg-sky-600 text-white dark:border-sky-500 dark:bg-sky-500 dark:text-stone-950",
+    badgeClass: "bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300",
+  },
+  {
+    value: "amber",
+    label: "Amber",
+    dotClass: "bg-amber-500",
+    activeDayClass:
+      "border-amber-600 bg-amber-600 text-white dark:border-amber-500 dark:bg-amber-500 dark:text-stone-950",
+    badgeClass:
+      "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300",
+  },
+  {
+    value: "rose",
+    label: "Rose",
+    dotClass: "bg-rose-500",
+    activeDayClass:
+      "border-rose-600 bg-rose-600 text-white dark:border-rose-500 dark:bg-rose-500 dark:text-stone-950",
+    badgeClass:
+      "bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300",
+  },
+  {
+    value: "violet",
+    label: "Violet",
+    dotClass: "bg-violet-500",
+    activeDayClass:
+      "border-violet-600 bg-violet-600 text-white dark:border-violet-500 dark:bg-violet-500 dark:text-stone-950",
+    badgeClass:
+      "bg-violet-50 text-violet-700 dark:bg-violet-950/50 dark:text-violet-300",
+  },
+] as const;
+
+export type HabitColorName = (typeof HABIT_COLOR_OPTIONS)[number]["value"];
+
+export function getHabitColorStyles(color: string | null | undefined) {
+  const normalized = (color ?? "emerald").trim().toLowerCase();
+  return (
+    HABIT_COLOR_OPTIONS.find((opt) => opt.value === normalized) ??
+    HABIT_COLOR_OPTIONS[0]
+  );
+}
+
 export const MOOD_BADGE_STYLES: Record<MoodLevel, string> = {
   GREAT:
     "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60",
@@ -50,13 +113,6 @@ export const MOOD_BADGE_STYLES: Record<MoodLevel, string> = {
 };
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const VALID_MOODS = new Set<MoodLevel>([
-  "GREAT",
-  "GOOD",
-  "OKAY",
-  "LOW",
-  "DRAINED",
-]);
 
 export function isValidDateString(value: unknown): value is string {
   if (typeof value !== "string" || !DATE_REGEX.test(value)) return false;
@@ -69,16 +125,16 @@ export function isValidDateString(value: unknown): value is string {
   );
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-export function createEmptyButterflyChallenge(): SocialButterflyChallenge {
+export function createEmptyButterflyChallenge(
+  defaultToday = ""
+): SocialButterflyChallenge {
+  const startDate = isValidDateString(defaultToday) ? defaultToday : "";
+  const endDate = startDate ? addDays(startDate, 29) : "";
   return {
-    id: "sb-challenge-1",
+    id: "",
     title: "Tantangan Social Butterfly 30 Hari",
-    startDate: "",
-    endDate: "",
+    startDate,
+    endDate,
     isActive: true,
     logs: [],
     createdAt: "",
@@ -86,347 +142,9 @@ export function createEmptyButterflyChallenge(): SocialButterflyChallenge {
   };
 }
 
-export function parseStoredButterfly(
-  raw: unknown
-): SocialButterflyChallenge | null {
-  if (!isRecord(raw)) return null;
-  if (
-    typeof raw.id !== "string" ||
-    typeof raw.title !== "string" ||
-    !isValidDateString(raw.startDate) ||
-    !isValidDateString(raw.endDate) ||
-    typeof raw.isActive !== "boolean" ||
-    !Array.isArray(raw.logs) ||
-    typeof raw.createdAt !== "string" ||
-    typeof raw.updatedAt !== "string"
-  ) {
-    return null;
-  }
-
-  const deduped = new Map<string, SocialButterflyLog>();
-  for (const log of raw.logs) {
-    if (!isRecord(log)) continue;
-    if (
-      typeof log.id !== "string" ||
-      typeof log.challengeId !== "string" ||
-      !isValidDateString(log.date) ||
-      typeof log.greetFirst !== "boolean" ||
-      typeof log.askOpenQuestion !== "boolean" ||
-      typeof log.activeListening !== "boolean" ||
-      typeof log.stayCalmEnergy !== "boolean"
-    ) {
-      continue;
-    }
-
-    deduped.set(log.date, {
-      id: log.id,
-      challengeId: log.challengeId,
-      date: log.date,
-      greetFirst: log.greetFirst,
-      askOpenQuestion: log.askOpenQuestion,
-      activeListening: log.activeListening,
-      stayCalmEnergy: log.stayCalmEnergy,
-      note: typeof log.note === "string" ? log.note : null,
-    });
-  }
-
-  return {
-    id: raw.id,
-    title: raw.title,
-    startDate: raw.startDate,
-    endDate: raw.endDate,
-    isActive: raw.isActive,
-    logs: Array.from(deduped.values()),
-    createdAt: raw.createdAt,
-    updatedAt: raw.updatedAt,
-  };
-}
-
-export function parseStoredAtomicHabits(raw: unknown): AtomicHabit[] | null {
-  if (!Array.isArray(raw)) return null;
-  if (raw.length === 0) return [];
-
-  const valid: AtomicHabit[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) continue;
-    if (
-      typeof item.id !== "string" ||
-      typeof item.name !== "string" ||
-      typeof item.color !== "string" ||
-      typeof item.sortOrder !== "number" ||
-      !Number.isFinite(item.sortOrder) ||
-      typeof item.isArchived !== "boolean" ||
-      typeof item.createdAt !== "string" ||
-      typeof item.updatedAt !== "string"
-    ) {
-      continue;
-    }
-
-    valid.push({
-      id: item.id,
-      name: item.name,
-      description:
-        typeof item.description === "string" ? item.description : null,
-      category: typeof item.category === "string" ? item.category : null,
-      color: item.color,
-      sortOrder: item.sortOrder,
-      isArchived: item.isArchived,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-    });
-  }
-
-  return valid.length > 0 ? valid : null;
-}
-
-export function parseStoredAtomicLogs(raw: unknown): AtomicHabitLog[] | null {
-  if (!Array.isArray(raw)) return null;
-  if (raw.length === 0) return [];
-
-  const valid: AtomicHabitLog[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) continue;
-    if (
-      typeof item.id !== "string" ||
-      typeof item.habitId !== "string" ||
-      !isValidDateString(item.date) ||
-      typeof item.completed !== "boolean"
-    ) {
-      continue;
-    }
-
-    valid.push({
-      id: item.id,
-      habitId: item.habitId,
-      date: item.date,
-      completed: item.completed,
-      note: typeof item.note === "string" ? item.note : null,
-    });
-  }
-
-  return valid.length > 0 ? valid : null;
-}
-
-export function parseStoredBatteryLogs(raw: unknown): SocialBatteryLog[] | null {
-  if (!Array.isArray(raw)) return null;
-  if (raw.length === 0) return [];
-
-  const deduped = new Map<string, SocialBatteryLog>();
-  for (const item of raw) {
-    if (!isRecord(item)) continue;
-    if (
-      typeof item.id !== "string" ||
-      !isValidDateString(item.date) ||
-      typeof item.batteryLevel !== "number" ||
-      !Number.isFinite(item.batteryLevel) ||
-      typeof item.mood !== "string" ||
-      !VALID_MOODS.has(item.mood as MoodLevel) ||
-      typeof item.energyDrainers !== "string" ||
-      typeof item.energyGainers !== "string" ||
-      typeof item.boundaryKept !== "string" ||
-      typeof item.createdAt !== "string" ||
-      typeof item.updatedAt !== "string"
-    ) {
-      continue;
-    }
-
-    deduped.set(item.date, {
-      id: item.id,
-      date: item.date,
-      batteryLevel: Math.min(100, Math.max(0, Math.round(item.batteryLevel))),
-      mood: item.mood as MoodLevel,
-      energyDrainers: item.energyDrainers,
-      energyGainers: item.energyGainers,
-      boundaryKept: item.boundaryKept,
-      note: typeof item.note === "string" ? item.note : null,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-    });
-  }
-
-  return deduped.size > 0 ? Array.from(deduped.values()) : null;
-}
-
 export function buildChallengeDates(startDate: string, days = 30): string[] {
   if (!isValidDateString(startDate)) return [];
   return Array.from({ length: days }, (_, idx) => addDays(startDate, idx));
-}
-
-export function createDefaultButterflyChallenge(
-  today: string = getTodayDateString()
-): SocialButterflyChallenge {
-  const startDate = addDays(today, -4);
-  const endDate = addDays(startDate, 29);
-  const now = new Date().toISOString();
-
-  const sampleLogs: SocialButterflyLog[] = [
-    {
-      id: "sb-log-1",
-      challengeId: "sb-challenge-1",
-      date: addDays(today, -4),
-      greetFirst: true,
-      askOpenQuestion: true,
-      activeListening: true,
-      stayCalmEnergy: true,
-      note: "Menyapa rekan tim lebih dulu sebelum mulai rapat pagi, terasa lebih hangat.",
-    },
-    {
-      id: "sb-log-2",
-      challengeId: "sb-challenge-1",
-      date: addDays(today, -3),
-      greetFirst: true,
-      askOpenQuestion: false,
-      activeListening: true,
-      stayCalmEnergy: true,
-      note: "Fokus mendengarkan saat diskusi teknis tanpa memotong pembicaraan.",
-    },
-    {
-      id: "sb-log-3",
-      challengeId: "sb-challenge-1",
-      date: addDays(today, -2),
-      greetFirst: true,
-      askOpenQuestion: true,
-      activeListening: true,
-      stayCalmEnergy: false,
-      note: "Sempat terburu-buru di sore hari, perlu jeda napas sebelum balas pesan.",
-    },
-    {
-      id: "sb-log-4",
-      challengeId: "sb-challenge-1",
-      date: addDays(today, -1),
-      greetFirst: true,
-      askOpenQuestion: true,
-      activeListening: true,
-      stayCalmEnergy: true,
-      note: "Obrolan santai saat makan siang berjalan nyaman dan tidak melelahkan.",
-    },
-  ];
-
-  return {
-    id: "sb-challenge-1",
-    title: "Tantangan Social Butterfly 30 Hari",
-    startDate,
-    endDate,
-    isActive: true,
-    logs: sampleLogs,
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
-export function createDefaultAtomicHabits(): AtomicHabit[] {
-  const now = new Date().toISOString();
-  return [
-    {
-      id: "habit-1",
-      name: "Minum air putih segera setelah bangun",
-      description: "1 gelas penuh sebelum menyentuh layar HP",
-      category: "Kesehatan",
-      color: "emerald",
-      sortOrder: 1,
-      isArchived: false,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: "habit-2",
-      name: "Membaca atau belajar 15 menit",
-      description: "Dokumentasi, buku non-fiksi, atau artikel teknis",
-      category: "Belajar",
-      color: "teal",
-      sortOrder: 2,
-      isArchived: false,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: "habit-3",
-      name: "Jalan santai / peregangan 10 menit",
-      description: "Melepas ketegangan bahu setelah bekerja di depan laptop",
-      category: "Energi",
-      color: "amber",
-      sortOrder: 3,
-      isArchived: false,
-      createdAt: now,
-      updatedAt: now,
-    },
-  ];
-}
-
-export function createDefaultAtomicLogs(
-  today: string = getTodayDateString()
-): AtomicHabitLog[] {
-  const last7 = getLastNDates(7, today);
-  const logs: AtomicHabitLog[] = [];
-
-  // Pola dummy yang realistis untuk 7 hari terakhir
-  last7.forEach((date, idx) => {
-    if (idx >= 2 && idx <= 6) {
-      logs.push({
-        id: `alog-h1-${date}`,
-        habitId: "habit-1",
-        date,
-        completed: true,
-        note: null,
-      });
-    }
-    if (idx >= 3 && idx <= 5) {
-      logs.push({
-        id: `alog-h2-${date}`,
-        habitId: "habit-2",
-        date,
-        completed: true,
-        note: null,
-      });
-    }
-    if (idx === 1 || idx === 4 || idx === 5) {
-      logs.push({
-        id: `alog-h3-${date}`,
-        habitId: "habit-3",
-        date,
-        completed: true,
-        note: null,
-      });
-    }
-  });
-
-  return logs;
-}
-
-export function createDefaultBatteryLogs(
-  today: string = getTodayDateString()
-): SocialBatteryLog[] {
-  const now = new Date().toISOString();
-
-  return [
-    {
-      id: "bat-1",
-      date: addDays(today, -1),
-      batteryLevel: 72,
-      mood: "GOOD",
-      energyDrainers: "Rapat online beruntun lebih dari 2 jam tanpa jeda.",
-      energyGainers:
-        "Kerja fokus dengan musik instrumental dan jalan sore 15 menit.",
-      boundaryKept:
-        "Menunda membalas pesan non-darurat setelah pukul 20.00 agar waktu istirahat terjaga.",
-      note: "Tidur lebih nyenyak saat notifikasi dimatikan sebelum jam 9 malam.",
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: "bat-2",
-      date: addDays(today, -2),
-      batteryLevel: 45,
-      mood: "OKAY",
-      energyDrainers: "Multitasking antara chat grup dan pengerjaan fitur.",
-      energyGainers: "Makan siang tenang tanpa melihat layar.",
-      boundaryKept:
-        "Meminta waktu 1 jam tanpa gangguan untuk menyelesaikan satu tugas prioritas.",
-      note: null,
-      createdAt: now,
-      updatedAt: now,
-    },
-  ];
 }
 
 export function calculateButterflyStats(challenge: SocialButterflyChallenge): {
@@ -437,7 +155,12 @@ export function calculateButterflyStats(challenge: SocialButterflyChallenge): {
 } {
   const totalPossible = 30 * BUTTERFLY_HABIT_COLUMNS.length; // 120
   if (!isValidDateString(challenge.startDate)) {
-    return { totalChecked: 0, totalPossible, successRatePercent: 0, activeDays: 0 };
+    return {
+      totalChecked: 0,
+      totalPossible,
+      successRatePercent: 0,
+      activeDays: 0,
+    };
   }
 
   const dates = new Set(buildChallengeDates(challenge.startDate, 30));
@@ -464,27 +187,73 @@ export function calculateButterflyStats(challenge: SocialButterflyChallenge): {
   return { totalChecked, totalPossible, successRatePercent, activeDays };
 }
 
-export function calculateHabitStreak(
-  habitId: string,
-  logs: AtomicHabitLog[],
-  today: string = getTodayDateString()
-): number {
-  if (!isValidDateString(today)) return 0;
+export async function habitsApiRequest<T>(
+  url: string,
+  init?: RequestInit
+): Promise<ApiCallResult<T>> {
+  try {
+    const headers = new Headers(init?.headers);
+    if (init?.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
 
-  const completedDates = new Set(
-    logs.filter((l) => l.habitId === habitId && l.completed).map((l) => l.date)
-  );
+    const res = await fetch(url, {
+      ...init,
+      headers,
+      credentials: "same-origin",
+    });
 
-  // Mulai hitung dari hari ini; jika hari ini belum dicentang, cek mulai kemarin
-  let cursor = completedDates.has(today) ? today : addDays(today, -1);
-  let streak = 0;
+    if (res.status === 401) {
+      return {
+        ok: false,
+        unauthorized: true,
+        error: "Sesi berakhir. Mengarahkan ke halaman login...",
+      };
+    }
 
-  while (completedDates.has(cursor)) {
-    streak += 1;
-    cursor = addDays(cursor, -1);
+    let payload: ApiResponse<T> | null = null;
+    try {
+      payload = (await res.json()) as ApiResponse<T>;
+    } catch {
+      payload = null;
+    }
+
+    if (!payload) {
+      return {
+        ok: false,
+        unauthorized: false,
+        error: `Gagal memproses respons server (${res.status}).`,
+      };
+    }
+
+    if (!payload.success) {
+      if (payload.error.code === "UNAUTHORIZED") {
+        return {
+          ok: false,
+          unauthorized: true,
+          error: payload.error.message,
+        };
+      }
+
+      const firstDetail = payload.error.details
+        ? Object.values(payload.error.details).flat().find(Boolean)
+        : undefined;
+
+      return {
+        ok: false,
+        unauthorized: false,
+        error: firstDetail ?? payload.error.message ?? "Terjadi kesalahan.",
+      };
+    }
+
+    return { ok: true, data: payload.data, message: payload.message };
+  } catch {
+    return {
+      ok: false,
+      unauthorized: false,
+      error: "Tidak dapat terhubung ke server. Periksa koneksi Anda.",
+    };
   }
-
-  return streak;
 }
 
 export function formatShortDayLabel(dateStr: string): {
@@ -537,11 +306,4 @@ export function getBatteryTone(level: number): {
     barClass: "bg-rose-500 dark:bg-rose-400",
     textClass: "text-rose-700 dark:text-rose-400",
   };
-}
-
-export function generateId(prefix: string): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `${prefix}-${crypto.randomUUID()}`;
-  }
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }

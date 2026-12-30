@@ -1,11 +1,10 @@
-import { addDays, getTodayDateString } from "@/lib/dates";
-import type { BugLog, CodingProject, ProjectStatus, Tag } from "@/types";
+import type { ApiResponse, ProjectStatus } from "@/types";
 
-export const CODING_STORAGE_KEYS = {
-  projects: "selaras:coding:projects:v1",
-  bugLogs: "selaras:coding:bug-logs:v1",
-  tags: "selaras:coding:tags:v1",
-} as const;
+export type SyncStatus = "idle" | "loading" | "saving" | "saved" | "error";
+
+export type ApiCallResult<T> =
+  | { ok: true; data: T; message?: string }
+  | { ok: false; unauthorized: boolean; error: string };
 
 export const PROJECT_STATUS_STYLES: Record<ProjectStatus, string> = {
   NOT_STARTED:
@@ -28,21 +27,15 @@ export const CODE_LANGUAGES = [
   "json",
 ] as const;
 
-export const DEFAULT_TAGS: Tag[] = [
-  { id: "tag-nextjs", name: "Next.js", color: "stone" },
-  { id: "tag-ts", name: "TypeScript", color: "sky" },
-  { id: "tag-react", name: "React", color: "cyan" },
-  { id: "tag-tailwind", name: "Tailwind CSS", color: "teal" },
-  { id: "tag-prisma", name: "Prisma", color: "emerald" },
-  { id: "tag-sql", name: "PostgreSQL", color: "indigo" },
-];
+export function normalizeCodeLanguage(lang: string | null | undefined): string {
+  if (!lang) return "typescript";
+  const lower = lang.trim().toLowerCase();
+  if (lower === "ts") return "typescript";
+  if (lower === "js") return "javascript";
+  return lower;
+}
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const VALID_PROJECT_STATUSES = new Set<ProjectStatus>([
-  "NOT_STARTED",
-  "IN_PROGRESS",
-  "COMPLETED",
-]);
 
 export const PROJECT_LIMITS = {
   titleMin: 2,
@@ -61,135 +54,6 @@ export function isValidDateString(value: unknown): value is string {
     utc.getUTCMonth() === month - 1 &&
     utc.getUTCDate() === day
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function isValidTag(value: unknown): value is Tag {
-  return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    typeof value.name === "string" &&
-    typeof value.color === "string"
-  );
-}
-
-export function parseStoredProjects(raw: unknown): CodingProject[] | null {
-  if (!Array.isArray(raw)) return null;
-  if (raw.length === 0) return [];
-
-  const valid: CodingProject[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) continue;
-    if (
-      typeof item.id !== "string" ||
-      typeof item.title !== "string" ||
-      !Array.isArray(item.techStack) ||
-      !item.techStack.every((s) => typeof s === "string") ||
-      typeof item.status !== "string" ||
-      !VALID_PROJECT_STATUSES.has(item.status as ProjectStatus) ||
-      typeof item.progress !== "number" ||
-      !Number.isFinite(item.progress) ||
-      typeof item.createdAt !== "string" ||
-      typeof item.updatedAt !== "string"
-    ) {
-      continue;
-    }
-
-    const description =
-      typeof item.description === "string" ? item.description : null;
-    const repoUrl = typeof item.repoUrl === "string" ? item.repoUrl : null;
-    const demoUrl = typeof item.demoUrl === "string" ? item.demoUrl : null;
-    const targetDate = isValidDateString(item.targetDate)
-      ? item.targetDate
-      : null;
-
-    const notes = Array.isArray(item.notes)
-      ? item.notes
-          .filter(
-            (n): n is CodingProject["notes"] extends (infer U)[] | undefined ? U : never =>
-              isRecord(n) &&
-              typeof n.id === "string" &&
-              typeof n.projectId === "string" &&
-              isValidDateString(n.date) &&
-              typeof n.content === "string" &&
-              typeof n.createdAt === "string"
-          )
-      : [];
-
-    const clampedProgress = Math.min(100, Math.max(0, Math.round(item.progress)));
-    const synced = syncStatusWithProgress(
-      item.status as ProjectStatus,
-      clampedProgress
-    );
-
-    valid.push({
-      id: item.id,
-      title: item.title,
-      description,
-      techStack: item.techStack,
-      status: synced.status,
-      progress: synced.progress,
-      repoUrl,
-      demoUrl,
-      targetDate,
-      notes,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-    });
-  }
-
-  return valid.length > 0 ? valid : null;
-}
-
-export function parseStoredBugLogs(raw: unknown): BugLog[] | null {
-  if (!Array.isArray(raw)) return null;
-  if (raw.length === 0) return [];
-
-  const valid: BugLog[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) continue;
-    if (
-      typeof item.id !== "string" ||
-      !isValidDateString(item.date) ||
-      typeof item.title !== "string" ||
-      typeof item.errorMessage !== "string" ||
-      typeof item.rootCause !== "string" ||
-      typeof item.solution !== "string" ||
-      !Array.isArray(item.tags) ||
-      typeof item.createdAt !== "string" ||
-      typeof item.updatedAt !== "string"
-    ) {
-      continue;
-    }
-
-    valid.push({
-      id: item.id,
-      projectId: typeof item.projectId === "string" ? item.projectId : null,
-      date: item.date,
-      title: item.title,
-      errorMessage: item.errorMessage,
-      rootCause: item.rootCause,
-      solution: item.solution,
-      codeLanguage:
-        typeof item.codeLanguage === "string" ? item.codeLanguage : null,
-      codeSnippet:
-        typeof item.codeSnippet === "string" ? item.codeSnippet : null,
-      tags: item.tags.filter(isValidTag),
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-    });
-  }
-
-  return valid.length > 0 ? valid : null;
-}
-
-export function parseStoredTags(raw: unknown): Tag[] | null {
-  if (!Array.isArray(raw)) return null;
-  const valid = raw.filter(isValidTag);
-  return valid.length > 0 ? valid : null;
 }
 
 export function deriveStatusFromProgress(progress: number): ProjectStatus {
@@ -221,130 +85,73 @@ export function syncStatusWithProgress(
   };
 }
 
-export function createDefaultProjects(
-  today: string = getTodayDateString()
-): CodingProject[] {
-  const now = new Date().toISOString();
+export async function codingApiRequest<T>(
+  url: string,
+  init?: RequestInit
+): Promise<ApiCallResult<T>> {
+  try {
+    const headers = new Headers(init?.headers);
+    if (init?.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
 
-  return [
-    {
-      id: "proj-selaras",
-      title: "Selaras — Aplikasi Jurnal All-in-One",
-      description:
-        "Membangun modul Profesional, Koding, serta Habit & Battery Tracker dengan antarmuka tenang dan struktur data siap integrasi API.",
-      techStack: ["Next.js", "TypeScript", "Tailwind CSS", "Prisma"],
-      status: "IN_PROGRESS",
-      progress: 65,
-      repoUrl: "https://github.com",
-      demoUrl: null,
-      targetDate: addDays(today, 14),
-      notes: [
-        {
-          id: "note-1",
-          projectId: "proj-selaras",
-          date: addDays(today, -1),
-          content:
-            "Memisahkan data helper dan dummy state ke file data.ts agar page.tsx tetap bersih dan mudah dimigrasi ke fetch API.",
-          createdAt: now,
-        },
-        {
-          id: "note-2",
-          projectId: "proj-selaras",
-          date: addDays(today, -3),
-          content:
-            "Menyelaraskan seluruh tipe data dengan src/types/index.ts dan validasi Zod v4 milik backend.",
-          createdAt: now,
-        },
-      ],
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: "proj-cli-notes",
-      title: "Markdown Snippet Organizer",
-      description:
-        "Eksperimen kecil untuk mengelompokkan catatan kode dan pencarian cepat berbasis tag.",
-      techStack: ["TypeScript", "Node.js"],
-      status: "NOT_STARTED",
-      progress: 10,
-      repoUrl: null,
-      demoUrl: null,
-      targetDate: addDays(today, 30),
-      notes: [
-        {
-          id: "note-3",
-          projectId: "proj-cli-notes",
-          date: addDays(today, -5),
-          content:
-            "Merancang skema tag kustom dan format penyimpanan JSON ringan.",
-          createdAt: now,
-        },
-      ],
-      createdAt: now,
-      updatedAt: now,
-    },
-  ];
-}
+    const res = await fetch(url, {
+      ...init,
+      headers,
+      credentials: "same-origin",
+    });
 
-export function createDefaultBugLogs(
-  today: string = getTodayDateString()
-): BugLog[] {
-  const now = new Date().toISOString();
+    if (res.status === 401) {
+      return {
+        ok: false,
+        unauthorized: true,
+        error: "Sesi berakhir. Mengarahkan ke halaman login...",
+      };
+    }
 
-  return [
-    {
-      id: "bug-1",
-      projectId: "proj-selaras",
-      date: addDays(today, -1),
-      title: "ESLint react-hooks/set-state-in-effect saat baca localStorage",
-      errorMessage:
-        "Error: Calling setState synchronously within an effect can trigger cascading renders",
-      rootCause:
-        "React 19 + eslint-config-next memblokir pemanggilan setState sinkron langsung di dalam body useEffect.",
-      solution:
-        "Bungkus pembacaan awal di dalam fungsi async dengan await Promise.resolve() dan flag cleanup cancelled, sehingga siap diganti ke fetch API.",
-      codeLanguage: "tsx",
-      codeSnippet: `useEffect(() => {
-  let cancelled = false;
-  async function load() {
-    await Promise.resolve();
-    if (cancelled) return;
-    const raw = window.localStorage.getItem("key");
-    if (raw) setData(JSON.parse(raw));
+    let payload: ApiResponse<T> | null = null;
+    try {
+      payload = (await res.json()) as ApiResponse<T>;
+    } catch {
+      payload = null;
+    }
+
+    if (!payload) {
+      return {
+        ok: false,
+        unauthorized: false,
+        error: `Gagal memproses respons server (${res.status}).`,
+      };
+    }
+
+    if (!payload.success) {
+      if (payload.error.code === "UNAUTHORIZED") {
+        return {
+          ok: false,
+          unauthorized: true,
+          error: payload.error.message,
+        };
+      }
+
+      const firstDetail = payload.error.details
+        ? Object.values(payload.error.details).flat().find(Boolean)
+        : undefined;
+
+      return {
+        ok: false,
+        unauthorized: false,
+        error: firstDetail ?? payload.error.message ?? "Terjadi kesalahan.",
+      };
+    }
+
+    return { ok: true, data: payload.data, message: payload.message };
+  } catch {
+    return {
+      ok: false,
+      unauthorized: false,
+      error: "Tidak dapat terhubung ke server. Periksa koneksi Anda.",
+    };
   }
-  void load();
-  return () => { cancelled = true; };
-}, []);`,
-      tags: [
-        { id: "tag-react", name: "React", color: "cyan" },
-        { id: "tag-nextjs", name: "Next.js", color: "stone" },
-      ],
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: "bug-2",
-      projectId: "proj-selaras",
-      date: addDays(today, -4),
-      title: "Tanggal bergeser 1 hari saat konversi ke ISO UTC",
-      errorMessage:
-        "new Date().toISOString().slice(0, 10) menampilkan tanggal kemarin pada jam 00:00–06:59 WIB",
-      rootCause:
-        "toISOString() selalu mengonversi waktu lokal ke UTC (selisih -7 jam dari Asia/Jakarta).",
-      solution:
-        "Gunakan helper getTodayDateString() berbasis Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).",
-      codeLanguage: "typescript",
-      codeSnippet: `const today = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Jakarta",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-}).format(new Date());`,
-      tags: [{ id: "tag-ts", name: "TypeScript", color: "sky" }],
-      createdAt: now,
-      updatedAt: now,
-    },
-  ];
 }
 
 export function formatDisplayDate(dateStr: string): string {
@@ -366,11 +173,4 @@ export function isSafeHttpUrl(url: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function generateId(prefix: string): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `${prefix}-${crypto.randomUUID()}`;
-  }
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
